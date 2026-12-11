@@ -116,6 +116,65 @@ jobs:
         # 4.14 内核没有该函数。改用它自带兼容层 __strscpy_pad()（内部按版本回退）。
         sed -i 's/strscpy_pad(/__strscpy_pad(/g' drivers/kernelsu/policy/allowlist.c
         echo "[OK] allowlist.c uses __strscpy_pad() for 4.14"
+        # KSU 的 Kbuild 原本会在解析阶段 sed 注入 can_umount/path_umount，
+        # 但 -j 并行时 fs/ 可能先编译完，注入的代码进不了 namespace.o。
+        # 这里在编译前直接落盘，避免竞态。
+        python3 - <<'PYEOF'
+        from pathlib import Path
+
+        ns = Path("fs/namespace.c")
+        t = ns.read_text()
+        if "int path_umount(" not in t:
+            backports = """static int can_umount(const struct path *path, int flags)
+        {
+                struct mount *mnt = real_mount(path->mnt);
+                if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))
+                        return -EINVAL;
+                if (!may_mount())
+                        return -EPERM;
+                if (path->dentry != path->mnt->mnt_root)
+                        return -EINVAL;
+                if (!check_mnt(mnt))
+                        return -EINVAL;
+                if (mnt->mnt.mnt_flags & MNT_LOCKED)
+                        return -EINVAL;
+                if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
+                        return -EPERM;
+                return 0;
+        }
+
+        int path_umount(struct path *path, int flags)
+        {
+                struct mount *mnt = real_mount(path->mnt);
+                int ret;
+                ret = can_umount(path, flags);
+                if (!ret)
+                        ret = do_umount(mnt, flags);
+                dput(path->dentry);
+                mntput_no_expire(mnt);
+                return ret;
+        }
+        
+            """
+            anchor = "static bool is_mnt_ns_file"
+            if anchor not in t:
+                raise SystemExit("[FATAL] namespace.c anchor not found")
+            ns.write_text(t.replace(anchor, backports + anchor, 1))
+            print("[+] injected can_umount/path_umount into fs/namespace.c")
+        else:
+            print("[=] path_umount already present")
+
+        ih = Path("fs/internal.h")
+        t = ih.read_text()
+        if "int path_umount(" not in t:
+            anchor = "extern void __init mnt_init(void);"
+            if anchor not in t:
+                raise SystemExit("[FATAL] internal.h anchor not found")
+            ih.write_text(t.replace(anchor, anchor + "\nint path_umount(struct path *path, int flags);", 1))
+            print("[+] injected path_umount declaration into fs/internal.h")
+        else:
+            print("[=] path_umount declaration already present")
+        PYEOF
 
     - name: Configure kernel (base = 你手机提取的 4.14.180 config)
       run: |
@@ -189,20 +248,6 @@ jobs:
         # 官方源码 sm8150-v2-mtp.dts 引用了 vendor 里缺失的 max20328 标签，
         # 默认目标会在 DTC 阶段失败；真机 boot 的 DTB 是独立的，
         # AnyKernel3 只替换 kernel、保留原 DTB，所以跳过 dtbs 是安全的。
-        # KSU 的 Kbuild 会在解析阶段用 sed 给 fs/namespace.c 注入
-        # can_umount/path_umount 等 backport。并行编译时 fs/ 可能先编译完，
-        # 导致注入的代码没进 namespace.o，最后链接报 path_umount undefined。
-        # 先用单任务触发 KSU 目标，确保所有源码 backport 在任何并行编译前落盘。
-        make ARCH=arm64 O=out \
-          CC=clang \
-          CROSS_COMPILE=aarch64-linux-android- \
-          CROSS_COMPILE_ARM32=arm-linux-androideabi- \
-          CLANG_TRIPLE=aarch64-linux-gnu- \
-          LD=aarch64-linux-android-ld \
-          AR=llvm-ar NM=llvm-nm STRIP=llvm-strip \
-          OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf \
-          KCFLAGS="-Wno-error -U__FORTIFY_SOURCE" \
-          -j1 drivers/kernelsu/built-in.o
         make ARCH=arm64 O=out \
           CC=clang \
           CROSS_COMPILE=aarch64-linux-android- \
