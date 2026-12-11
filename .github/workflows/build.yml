@@ -105,6 +105,13 @@ jobs:
         patch -p1 --forward < ../patches/02.fix_restore_cgroup.patch || true
         # ---- 工具链兼容性修复 (已针对 OPPO 源码精简) ----
         bash ../scripts/build-fixes.sh
+        # OPPO 源码里 oplus_battery_msm8150Q.h 硬编码了
+        # "../../../../kernel/msm-4.14/drivers/power/supply/qcom/storm-watch.h"
+        # 这是按 AOSP 整源目录布局写死的路径。云编译把内核 checkout 到
+        # kernel/ 下，建一个自指 symlink 让该路径解析回仓库根，
+        # 否则 drivers/power/oppo/adapter_ic 会报 storm-watch.h file not found。
+        ln -sfn .. kernel/msm-4.14
+        echo "[OK] created kernel/msm-4.14 -> .. compatibility symlink"
 
     - name: Configure kernel (base = 你手机提取的 4.14.180 config)
       run: |
