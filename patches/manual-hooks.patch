@@ -1,0 +1,137 @@
+--- a/drivers/input/input.c
++++ b/drivers/input/input.c
+@@ -370,9 +370,11 @@
+ extern void __attribute__((weak)) oppo_sync_saupwk_event(unsigned int , unsigned int , int);
+ #endif /* OPLUS_FEATURE_SAUPWK */
+ 
++extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);
+ static void input_handle_event(struct input_dev *dev,
+ 			       unsigned int type, unsigned int code, int value)
+ {
++	ksu_handle_input_handle_event(&type, &code, &value);
+ 	int disposition = input_get_disposition(dev, type, code, &value);
+ 
+ #ifdef OPLUS_FEATURE_SAUPWK
+--- a/fs/exec.c
++++ b/fs/exec.c
+@@ -1700,6 +1700,7 @@
+ /*
+  * sys_execve() executes a new program.
+  */
++extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);
+ static int do_execveat_common(int fd, struct filename *filename,
+ 			      struct user_arg_ptr argv,
+ 			      struct user_arg_ptr envp,
+@@ -1710,6 +1711,8 @@
+ 	struct file *file;
+ 	struct files_struct *displaced;
+ 	int retval;
++
++	ksu_handle_execveat(&fd, &filename, (void *)&argv, (void *)&envp, &flags);
+ 
+ 	if (IS_ERR(filename))
+ 		return PTR_ERR(filename);
+--- a/fs/open.c
++++ b/fs/open.c
+@@ -359,6 +359,7 @@
+  * We do this by temporarily clearing all FS-related capabilities and
+  * switching the fsuid/fsgid around to the real ones.
+  */
++extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *__unused_flags);
+ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+ {
+ 	const struct cred *old_cred;
+@@ -368,6 +369,8 @@
+ 	struct vfsmount *mnt;
+ 	int res;
+ 	unsigned int lookup_flags = LOOKUP_FOLLOW;
++
++	ksu_handle_faccessat(&dfd, &filename, &mode, NULL);
+ 
+ 	if (mode & ~S_IRWXO)	/* where's F_OK, X_OK, W_OK, R_OK? */
+ 		return -EINVAL;
+--- a/fs/read_write.c
++++ b/fs/read_write.c
+@@ -438,9 +438,12 @@
+ }
+ EXPORT_SYMBOL(kernel_read);
+ 
++extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);
+ ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
+ {
+ 	ssize_t ret;
++
++	ksu_handle_vfs_read(&file, &buf, &count, &pos);
+ 
+ 	if (!(file->f_mode & FMODE_READ))
+ 		return -EBADF;
+--- a/fs/stat.c
++++ b/fs/stat.c
+@@ -355,12 +355,14 @@
+ }
+ 
+ #if !defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_SYS_NEWFSTATAT)
++extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
+ SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,
+ 		struct stat __user *, statbuf, int, flag)
+ {
+ 	struct kstat stat;
+ 	int error;
+ 
++	ksu_handle_stat(&dfd, &filename, &flag);
+ 	error = vfs_fstatat(dfd, filename, &stat, flag);
+ 	if (error)
+ 		return error;
+@@ -505,6 +507,7 @@
+ 	struct kstat stat;
+ 	int error;
+ 
++	ksu_handle_stat(&dfd, &filename, &flag);
+ 	error = vfs_fstatat(dfd, filename, &stat, flag);
+ 	if (error)
+ 		return error;
+@@ -643,6 +646,7 @@
+ 	struct kstat stat;
+ 	int error;
+ 
++	ksu_handle_stat(&dfd, &filename, &flag);
+ 	error = vfs_fstatat(dfd, filename, &stat, flag);
+ 	if (error)
+ 		return error;
+--- a/kernel/reboot.c
++++ b/kernel/reboot.c
+@@ -277,12 +277,15 @@
+  *
+  * reboot doesn't sync: do that yourself before calling this.
+  */
++extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);
+ SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
+ 		void __user *, arg)
+ {
+ 	struct pid_namespace *pid_ns = task_active_pid_ns(current);
+ 	char buffer[256];
+ 	int ret = 0;
++
++	ksu_handle_sys_reboot(magic1, magic2, cmd, (void __user **)&arg);
+ 
+ 	/* We only trust the superuser with rebooting the system. */
+ 	if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -595,6 +595,7 @@
+  * This function implements a generic ability to update ruid, euid,
+  * and suid.  This allows you to implement the 4.4 compatible seteuid().
+  */
++extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);
+ SYSCALL_DEFINE3(setresuid, uid_t, ruid, uid_t, euid, uid_t, suid)
+ {
+ 	struct user_namespace *ns = current_user_ns();
+@@ -602,6 +603,8 @@
+ 	struct cred *new;
+ 	int retval;
+ 	kuid_t kruid, keuid, ksuid;
++
++	ksu_handle_setresuid(ruid, euid, suid);
+ 
+ 	kruid = make_kuid(ns, ruid);
+ 	keuid = make_kuid(ns, euid);
