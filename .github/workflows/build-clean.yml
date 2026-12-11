@@ -1,0 +1,177 @@
+name: Build PCCM00 Clean Kernel (namespaces only, no KSU)
+
+# 第二轮：最小改动版
+# 基础 = 手机原厂 4.14.180 config（未改动的项一律保持原厂值）
+# 只新增 Droidspaces 必需的 namespace / IPC 支持，不集成 KernelSU（root 继续用 Magisk）
+# 刻意保持原厂的 MODVERSIONS=y、KALLSYMS_BASE_RELATIVE=y、LOCALVERSION=-perf
+# 目的：让 vermagic 与原厂模块一致，避免上一版卡 logo 的问题。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: Checkout this repo
+      uses: actions/checkout@v4
+
+    - name: Free disk & install dependencies
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc 2>/dev/null
+        sudo apt-get update
+        sudo apt-get install -y bc build-essential libncurses5-dev libssl-dev \
+          xz-utils git bison flex libelf-dev python3 zip
+
+    - name: Download toolchains
+      run: |
+        git clone --depth=1 https://github.com/Minha-D/clang-r383902b clang-11
+        git clone --depth=1 \
+          https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 \
+          gcc-64
+        git clone --depth=1 \
+          https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 \
+          gcc-32
+
+    - name: Clone OPPO official kernel source (4.14.180)
+      run: |
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_oppo_sm8150.git \
+          kernel
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_modules_and_devicetree_oppo_sm8150.git \
+          modules-repo
+        mv modules-repo/vendor ../vendor
+        ls ../vendor/oplus/kernel/oplus_performance/oppo_foreground_io_opt/ >/dev/null 2>&1 || \
+        ls kernel/block/oppo_foreground_io_opt/ >/dev/null || \
+          (echo "[FATAL] vendor symlink 放置失败"; exit 1)
+        echo "[OK] vendor symlink resolved"
+
+    - name: Apply toolchain fixes
+      run: |
+        cd kernel
+        bash ../scripts/build-fixes.sh
+        # OPPO 头文件按 AOSP 整源布局硬编码 kernel/msm-4.14 前缀，建自指 symlink 让路径解析回仓库根
+        ln -sfn .. kernel/msm-4.14
+        echo "[OK] kernel/msm-4.14 -> .. symlink"
+
+    - name: Configure kernel (原厂 config + 仅 7 项 namespace 开关)
+      run: |
+        cd kernel
+        export PATH="$GITHUB_WORKSPACE/clang-11/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        mkdir -p out
+        cp ../kernel-config-base out/.config
+        # 唯一的配置改动：补齐 Droidspaces 需要的 namespace / IPC / cgroup 子系统
+        ./scripts/config --file out/.config \
+          --enable NAMESPACES \
+          --enable PID_NS \
+          --enable IPC_NS \
+          --enable UTS_NS \
+          --enable USER_NS \
+          --enable SYSVIPC \
+          --enable POSIX_MQUEUE \
+          --enable CGROUP_DEVICE \
+          --enable CGROUP_PIDS \
+          --disable MODULE_SIG_FORCE
+        make ARCH=arm64 CC=clang O=out \
+          CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- \
+          CLANG_TRIPLE=aarch64-linux-gnu- \
+          olddefconfig
+        echo "=== 与原厂 config 的全部差异 ==="
+        diff <(sort ../kernel-config-base) <(sort out/.config) || true
+        echo "=== 关键项 ==="
+        grep -E "CONFIG_(NAMESPACES|PID_NS|IPC_NS|UTS_NS|USER_NS|NET_NS|SYSVIPC|POSIX_MQUEUE|CGROUP_DEVICE|CGROUP_PIDS|MODVERSIONS|MODULE_SIG_FORCE|KALLSYMS_BASE_RELATIVE|LOCALVERSION)=" out/.config
+        # 守护断言：这三项必须与原厂一致，否则整轮作废
+        for chk in "CONFIG_MODVERSIONS=y" "CONFIG_KALLSYMS_BASE_RELATIVE=y" 'CONFIG_LOCALVERSION="-perf"'; do
+          grep -qF "$chk" out/.config || { echo "[FATAL] 原厂配置被破坏: $chk"; exit 1; }
+        done
+        echo "[OK] 原厂关键配置保持不变"
+
+    - name: Build kernel (Image only)
+      run: |
+        set -o pipefail
+        cd kernel
+        export PATH="$GITHUB_WORKSPACE/clang-11/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        make ARCH=arm64 O=out \
+          CC=clang \
+          CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- \
+          CLANG_TRIPLE=aarch64-linux-gnu- \
+          LD=aarch64-linux-android-ld \
+          AR=llvm-ar NM=llvm-nm STRIP=llvm-strip \
+          OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf \
+          KCFLAGS="-Wno-error -U__FORTIFY_SOURCE" \
+          -j$(nproc) Image 2>&1 | tee build.log
+        tail -20 build.log
+        ls -la out/arch/arm64/boot/Image
+
+    - name: Package AnyKernel3
+      run: |
+        git clone --depth=1 https://github.com/osm0sis/AnyKernel3 anykernel
+        cd anykernel
+        cat > anykernel.sh <<'AKEOF'
+        ### AnyKernel3 Ramdisk Mod Script
+        ## OPPO Reno 10x Zoom (PCCM00)
+        properties() {
+        kernel.string=PCCM00-namespaces-kernel
+        do.devicecheck=1
+        do.modules=0
+        do.systemless=1
+        do.cleanup=1
+        do.cleanuponabort=0
+        device.name1=PCCM00
+        device.name2=CPH1919
+        device.name3=PCLM10
+        device.name4=
+        device.name5=
+        supported.versions=
+        supported.patchlevels=
+        supported.vendorpatchlevels=
+        }
+        boot_attributes() {
+        set_perm_recursive 0 0 755 644 $RAMDISK/*
+        set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin
+        }
+        BLOCK=/dev/block/by-name/boot
+        IS_SLOT_DEVICE=0
+        RAMDISK_COMPRESSION=auto
+        PATCH_VBMETA_FLAG=auto
+        . tools/ak3-core.sh
+        dump_boot
+        write_boot
+        AKEOF
+        cp ../kernel/out/arch/arm64/boot/Image .
+        # 剥离 OPLUS 可能加的 20 字节 UNCOMPRESSED_IMG 头
+        if [ "$(head -c 16 Image)" = "UNCOMPRESSED_IMG" ]; then
+          echo "stripping 20-byte OPLUS header"
+          tail -c +21 Image > Image.stripped && mv Image.stripped Image
+        fi
+        ls -l Image
+        head -c 16 Image | od -A n -t x1
+        rm -rf .git .github
+        ZIP="AnyKernel3-PCCM00-namespaces.zip"
+        zip -r9 "$ZIP" *
+        cp "$ZIP" ..
+        echo "Package ready: $ZIP"
+
+    - name: Upload artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: PCCM00-namespaces-kernel
+        path: |
+          AnyKernel3-PCCM00-namespaces.zip
+          kernel/out/.config
+        if-no-files-found: warn
+
+    - name: Upload build log
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: build-log
+        path: kernel/build.log
+        if-no-files-found: warn
