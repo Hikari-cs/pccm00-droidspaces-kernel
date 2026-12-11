@@ -62,7 +62,10 @@ jobs:
         export PATH="$GITHUB_WORKSPACE/clang-11/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
         export TARGET_PRODUCT=msmnile
         mkdir -p out
-        cp ../kernel-config-base out/.config
+        # 关键：原厂 config 由 adb 导出，是 CRLF 换行。内核 conf 解析不了 '\r'，
+        # 会把整份配置当成非法行丢弃、回退到 Kconfig 默认值（上一版卡 logo 的根因）。
+        tr -d '\r' < ../kernel-config-base > out/.config
+        echo "base lines: $(wc -l < out/.config)"
         # 唯一的配置改动：补齐 Droidspaces 需要的 namespace / IPC / cgroup 子系统
         ./scripts/config --file out/.config \
           --enable NAMESPACES \
@@ -80,15 +83,24 @@ jobs:
           CROSS_COMPILE_ARM32=arm-linux-androideabi- \
           CLANG_TRIPLE=aarch64-linux-gnu- \
           olddefconfig
-        echo "=== 与原厂 config 的全部差异 ==="
-        diff <(sort ../kernel-config-base) <(sort out/.config) || true
+        echo "=== 与原厂 config 的差异（仅比较配置行） ==="
+        tr -d '\r' < ../kernel-config-base | grep -E '^(CONFIG_|# CONFIG_)' | sort > /tmp/base.cfg
+        grep -E '^(CONFIG_|# CONFIG_)' out/.config | sort > /tmp/out.cfg
+        diff /tmp/base.cfg /tmp/out.cfg > /tmp/cfg.diff || true
+        cat /tmp/cfg.diff
+        ND=$(grep -cE '^[<>]' /tmp/cfg.diff || true)
+        echo "配置差异行数: $ND"
         echo "=== 关键项 ==="
-        grep -E "CONFIG_(NAMESPACES|PID_NS|IPC_NS|UTS_NS|USER_NS|NET_NS|SYSVIPC|POSIX_MQUEUE|CGROUP_DEVICE|CGROUP_PIDS|MODVERSIONS|MODULE_SIG_FORCE|KALLSYMS_BASE_RELATIVE|LOCALVERSION)=" out/.config
-        # 守护断言：这三项必须与原厂一致，否则整轮作废
+        grep -E "CONFIG_(NAMESPACES|PID_NS|IPC_NS|UTS_NS|USER_NS|NET_NS|SYSVIPC|POSIX_MQUEUE|CGROUP_DEVICE|CGROUP_PIDS|MODVERSIONS|MODULE_SIG_FORCE|KALLSYMS_BASE_RELATIVE|LOCALVERSION)=" out/.config || true
+        # 守护断言：原厂关键配置必须保持，且差异行数不能失控
         for chk in "CONFIG_MODVERSIONS=y" "CONFIG_KALLSYMS_BASE_RELATIVE=y" 'CONFIG_LOCALVERSION="-perf"'; do
           grep -qF "$chk" out/.config || { echo "[FATAL] 原厂配置被破坏: $chk"; exit 1; }
         done
-        echo "[OK] 原厂关键配置保持不变"
+        if [ "$ND" -gt 60 ]; then
+          echo "[FATAL] 配置差异过大 ($ND 行)，base config 可能未被正确读取"
+          exit 1
+        fi
+        echo "[OK] 配置差异控制在 $ND 行内"
 
     - name: Build kernel (Image only)
       run: |
