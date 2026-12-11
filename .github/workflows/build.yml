@@ -168,11 +168,16 @@ jobs:
 
     - name: Build kernel
       run: |
+        set -o pipefail
         cd kernel
         export PATH="$GITHUB_WORKSPACE/clang-11/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
         export TARGET_PRODUCT=msmnile
         # GNU ld (binutils 2.27, gcc-4.9 自带) 替代 ld.lld:
         # 原厂内核即 Clang 11 + GNU ld 2.27, 该组合已验证可开机
+        # 只构建 Image，不构建 dtbs：
+        # 官方源码 sm8150-v2-mtp.dts 引用了 vendor 里缺失的 max20328 标签，
+        # 默认目标会在 DTC 阶段失败；真机 boot 的 DTB 是独立的，
+        # AnyKernel3 只替换 kernel、保留原 DTB，所以跳过 dtbs 是安全的。
         make ARCH=arm64 O=out \
           CC=clang \
           CROSS_COMPILE=aarch64-linux-android- \
@@ -182,7 +187,7 @@ jobs:
           AR=llvm-ar NM=llvm-nm STRIP=llvm-strip \
           OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf \
           KCFLAGS="-Wno-error -U__FORTIFY_SOURCE" \
-          -j$(nproc) 2>&1 | tee build.log
+          -j$(nproc) Image 2>&1 | tee build.log
         echo "=== build.log 尾部 ==="
         tail -20 build.log
         echo "=== 产物 ==="
