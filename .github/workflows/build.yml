@@ -112,6 +112,10 @@ jobs:
         # 否则 drivers/power/oppo/adapter_ic 会报 storm-watch.h file not found。
         ln -sfn .. kernel/msm-4.14
         echo "[OK] created kernel/msm-4.14 -> .. compatibility symlink"
+        # KernelSU-Next legacy 的 allowlist.c 直接调用 5.3+ 才有的 strscpy_pad()，
+        # 4.14 内核没有该函数。改用它自带兼容层 __strscpy_pad()（内部按版本回退）。
+        sed -i 's/strscpy_pad(/__strscpy_pad(/g' drivers/kernelsu/policy/allowlist.c
+        echo "[OK] allowlist.c uses __strscpy_pad() for 4.14"
 
     - name: Configure kernel (base = 你手机提取的 4.14.180 config)
       run: |
@@ -185,6 +189,20 @@ jobs:
         # 官方源码 sm8150-v2-mtp.dts 引用了 vendor 里缺失的 max20328 标签，
         # 默认目标会在 DTC 阶段失败；真机 boot 的 DTB 是独立的，
         # AnyKernel3 只替换 kernel、保留原 DTB，所以跳过 dtbs 是安全的。
+        # KSU 的 Kbuild 会在解析阶段用 sed 给 fs/namespace.c 注入
+        # can_umount/path_umount 等 backport。并行编译时 fs/ 可能先编译完，
+        # 导致注入的代码没进 namespace.o，最后链接报 path_umount undefined。
+        # 先用单任务触发 KSU 目标，确保所有源码 backport 在任何并行编译前落盘。
+        make ARCH=arm64 O=out \
+          CC=clang \
+          CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- \
+          CLANG_TRIPLE=aarch64-linux-gnu- \
+          LD=aarch64-linux-android-ld \
+          AR=llvm-ar NM=llvm-nm STRIP=llvm-strip \
+          OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf \
+          KCFLAGS="-Wno-error -U__FORTIFY_SOURCE" \
+          -j1 drivers/kernelsu/built-in.o
         make ARCH=arm64 O=out \
           CC=clang \
           CROSS_COMPILE=aarch64-linux-android- \
