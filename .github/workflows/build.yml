@@ -1,0 +1,269 @@
+name: Build OPPO Reno 10x Zoom (PCCM00) Kernel - KSU + Droidspaces
+
+# 为 OPPO Reno 10倍变焦版 (PCCM00 / CPH1919, 骁龙855 / SM8150) 编译
+# 4.14.180 内核，集成 KernelSU-Next (legacy) + Droidspaces 容器支持。
+# 目标：给 Droidspaces App 提供 PID/IPC namespace 等必需内核选项。
+#
+# 使用方法：把本仓库整个目录上传到你的 GitHub 仓库（作为根），
+# 进入 Actions 标签 -> 选中本工作流 -> Run workflow 即可。产物在 Artifacts 下载。
+
+on:
+  workflow_dispatch:
+    inputs:
+      localversion:
+        description: '内核版本后缀 (LOCALVERSION)'
+        required: false
+        default: '-Droidspaces-KSU'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: Checkout this repo
+      uses: actions/checkout@v4
+
+    - name: Free disk & install dependencies
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc 2>/dev/null
+        sudo apt-get update
+        sudo apt-get install -y bc build-essential libncurses5-dev libssl-dev \
+          xz-utils git bison flex libelf-dev python3 zip ccache
+
+    - name: Download toolchains
+      run: |
+        # Clang 11 (r383902b) — 与原厂内核同一代 (SM8150 / Android 12 原厂为 clang 11)
+        # 经验证: Clang 14+ld.lld 产物会开机 CrashDump, 必须沿用原厂代际工具链
+        git clone --depth=1 https://github.com/Minha-D/clang-r383902b clang-11
+        # GCC 交叉编译 (aarch64 + arm32)
+        git clone --depth=1 \
+          https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 \
+          gcc-64
+        git clone --depth=1 \
+          https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 \
+          gcc-32
+
+    - name: Clone OPPO official kernel source (4.14.180, exactly matches phone)
+      run: |
+        # 官方源码分支，Makefile 版本 4.14.180，
+        # sm8150-perf_defconfig 与手机 /proc/config.gz 仅差 1 项 —— 高度匹配
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_oppo_sm8150.git \
+          kernel
+        # 关键: 内核源码里有 41 个 symlink 指向 ../../../vendor/oplus/kernel
+        # 从 kernel/block/ 往上 3 级 = workspace 的父目录 (/home/runner/work/<repo>/)
+        # 所以 vendor 必须放到 $GITHUB_WORKSPACE 的上一级 (与 OnePlus 同布局)
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_modules_and_devicetree_oppo_sm8150.git \
+          modules-repo
+        mv modules-repo/vendor ../vendor
+        # 验证 symlink 真正可解析 (任一成功即可)
+        ls ../vendor/oplus/kernel/oplus_performance/oppo_foreground_io_opt/ >/dev/null 2>&1 || \
+        ls kernel/block/oppo_foreground_io_opt/ >/dev/null || \
+          (echo "[FATAL] vendor symlink 放置失败"; exit 1)
+        echo "[OK] vendor symlink resolved"
+
+    - name: Clone KernelSU-Next (legacy branch, for non-GKI 4.14)
+      run: |
+        git clone --depth=1 -b legacy \
+          https://github.com/rifsxd/KernelSU-Next \
+          ksu-next
+
+    - name: Apply patches (KSU hooks + Droidspaces official patches)
+      run: |
+        cd kernel
+        # ---- KernelSU-Next 集成 (legacy 分支) ----
+        # KSU-Next 结构: kernel/ 是内核模块源码, 需集成到 drivers/kernelsu/
+        # 仓库根的 uapi/ 也是必需的 (policy/*.h 会 include uapi/*.h)
+        git clone --depth=1 -b legacy https://github.com/rifsxd/KernelSU-Next ../KernelSU-Next
+        rm -rf drivers/kernelsu
+        cp -r ../KernelSU-Next/kernel drivers/kernelsu
+        cp -r ../KernelSU-Next/uapi drivers/kernelsu/uapi
+        rm -f drivers/kernelsu/setup.sh
+        # 注入真实 KSU 版本号: Kbuild 从 KSU 自身 git 计算版本,
+        # 但 cp 会丢掉 .git, 导致回退成 version 1 (太旧, manager 不认)。
+        # 这里显式计算并注入。
+        KSU_COMMITS=$(git -C ../KernelSU-Next rev-list --count HEAD)
+        KSU_VER=$((30000 + KSU_COMMITS + 200))
+        KSU_TAG=$(git -C ../KernelSU-Next describe --tags --abbrev=0 2>/dev/null || echo v3.2.0)
+        sed -i "s/KSU_VERSION_FALLBACK := 1/KSU_VERSION_FALLBACK := $KSU_VER/" drivers/kernelsu/Kbuild
+        sed -i "s/KSU_VERSION_TAG_FALLBACK := v0.0.1/KSU_VERSION_TAG_FALLBACK := $KSU_TAG/" drivers/kernelsu/Kbuild
+        echo "KSU version: $KSU_VER (tag: $KSU_TAG, commits: $KSU_COMMITS)"
+        # 精确的 KSU hook 补丁 (基于 OPPO 4.14.180 源码生成, 已验证上下文)
+        patch -p1 --forward < ../patches/manual-hooks.patch
+        # 注册进构建系统 (等效 setup.sh 做的事)
+        grep -q 'kernelsu' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+        grep -q 'kernelsu' drivers/Kconfig || echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
+        # ---- Droidspaces 官方 non-GKI 补丁 ----
+        # 1. 修复 xt_qtaguid 内核 panic —— OPPO Android 12 源码已移除该文件, 跳过
+        if [ -f net/netfilter/xt_qtaguid.c ]; then
+          patch -p1 --forward < ../patches/01.fix_kernel_panic_in_xt_qtaguid.patch || true
+        else
+          echo "[INFO] xt_qtaguid.c 不存在 (Android 12 已移除), 跳过补丁 1"
+        fi
+        # 2. 恢复 cgroup 前缀文件 (systemd / 容器兼容)
+        patch -p1 --forward < ../patches/02.fix_restore_cgroup.patch || true
+        # ---- 工具链兼容性修复 (已针对 OPPO 源码精简) ----
+        bash ../scripts/build-fixes.sh
+
+    - name: Configure kernel (base = 你手机提取的 4.14.180 config)
+      run: |
+        cd kernel
+        export PATH="$GITHUB_WORKSPACE/clang-11/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        # OplusKernelEnvConfig.mk 依赖 TARGET_PRODUCT 生成 OPLUS_* 宏。
+        # 手机是 msmnile (SM8150)。OPPO 不是 oneplus, 不设 BRAND_SHOW_FLAG。
+        export TARGET_PRODUCT=msmnile
+        mkdir -p out
+        # 用从手机 /proc/config.gz 提取的当前配置作为基础 (保留官方全部调优)
+        cp ../kernel-config-base out/.config
+        # 恢复栈保护 STRONG (手机当前就是 STRONG, 与 Clang 11 不冲突)
+        ./scripts/config --file out/.config --enable CC_STACKPROTECTOR_STRONG
+        ./scripts/config --file out/.config --disable CC_STACKPROTECTOR_NONE
+        # 叠加 Droidspaces 所需配置片段
+        cat ../patches/droidspaces.config >> out/.config
+        # 逐项显式开启 (scripts/config 支持指定 .config 路径, 双保险)
+        ./scripts/config --file out/.config \
+          --enable  SYSVIPC \
+          --enable  POSIX_MQUEUE \
+          --enable  PID_NS \
+          --enable  IPC_NS \
+          --enable  UTS_NS \
+          --enable  USER_NS \
+          --enable  NAMESPACES \
+          --enable  CGROUP_PIDS \
+          --enable  CGROUP_DEVICE \
+          --enable  CGROUP_SCHED \
+          --enable  CGROUP_FREEZER \
+          --enable  MEMCG \
+          --enable  CFS_BANDWIDTH \
+          --enable  DEVTMPFS \
+          --enable  DEVTMPFS_MOUNT \
+          --enable  OVERLAY_FS \
+          --enable  VETH \
+          --enable  BRIDGE \
+          --enable  BRIDGE_NETFILTER \
+          --enable  NF_TABLES \
+          --enable  NETFILTER_ADVANCED \
+          --enable  IP_NF_FILTER \
+          --enable  NETFILTER_XT_TARGET_MASQUERADE \
+          --enable  NETFILTER_XT_MATCH_ADDRTYPE \
+          --enable  NF_CONNTRACK_NETLINK \
+          --enable  TMPFS_XATTR \
+          --enable  TMPFS_POSIX_ACL \
+          --enable  ANDROID_BINDERFS \
+          --enable  IKCONFIG \
+          --enable  IKCONFIG_PROC \
+          --enable  KSU \
+          --disable MODVERSIONS \
+          --disable MODULE_SIG_FORCE \
+          --disable ANDROID_PARANOID_NETWORK \
+          --set-str LOCALVERSION "${{ github.event.inputs.localversion || '-Droidspaces-KSU' }}"
+        make ARCH=arm64 CC=clang O=out \
+          CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- \
+          CLANG_TRIPLE=aarch64-linux-gnu- \
+          olddefconfig
+        echo "=== 关键选项最终状态 ==="
+        grep -E "CONFIG_(PID_NS|IPC_NS|SYSVIPC|POSIX_MQUEUE|KSU|OVERLAY_FS|VETH|MODULE_SIG_FORCE|ANDROID_PARANOID_NETWORK)=" out/.config
+
+    - name: Build kernel
+      run: |
+        cd kernel
+        export PATH="$GITHUB_WORKSPACE/clang-11/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        # GNU ld (binutils 2.27, gcc-4.9 自带) 替代 ld.lld:
+        # 原厂内核即 Clang 11 + GNU ld 2.27, 该组合已验证可开机
+        make ARCH=arm64 O=out \
+          CC=clang \
+          CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- \
+          CLANG_TRIPLE=aarch64-linux-gnu- \
+          LD=aarch64-linux-android-ld \
+          AR=llvm-ar NM=llvm-nm STRIP=llvm-strip \
+          OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf \
+          KCFLAGS="-Wno-error -U__FORTIFY_SOURCE" \
+          -j$(nproc) 2>&1 | tee build.log
+        echo "=== build.log 尾部 ==="
+        tail -20 build.log
+        echo "=== 产物 ==="
+        ls -la out/arch/arm64/boot/
+
+    - name: Package AnyKernel3 (刷机包)
+      run: |
+        git clone --depth=1 https://github.com/osm0sis/AnyKernel3 anykernel
+        cd anykernel
+        # PCCM00 专用脚本: 只替换 boot 内核, 保留原 ramdisk
+        # 关键: Reno 10x Zoom 无 A/B 槽位, boot 分区 = /dev/block/by-name/boot (sde11)
+        cat > anykernel.sh <<'AKEOF'
+        ### AnyKernel3 Ramdisk Mod Script
+        ## OPPO Reno 10x Zoom (PCCM00) template
+        ### AnyKernel setup
+        properties() {
+        kernel.string=PCCM00-droidspaces-ksu-kernel
+        do.devicecheck=1
+        do.modules=0
+        do.systemless=1
+        do.cleanup=1
+        do.cleanuponabort=0
+        device.name1=PCCM00
+        device.name2=CPH1919
+        device.name3=PCLM10
+        device.name4=
+        device.name5=
+        supported.versions=
+        supported.patchlevels=
+        supported.vendorpatchlevels=
+        }
+        boot_attributes() {
+        set_perm_recursive 0 0 755 644 $RAMDISK/*
+        set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin
+        }
+        BLOCK=/dev/block/by-name/boot
+        IS_SLOT_DEVICE=0
+        RAMDISK_COMPRESSION=auto
+        PATCH_VBMETA_FLAG=auto
+        . tools/ak3-core.sh
+        dump_boot
+        write_boot
+        AKEOF
+        # 拷贝编译出的内核 (按优先级尝试常见产物名)
+        cp ../kernel/out/arch/arm64/boot/Image.gz-dtb . 2>/dev/null || \
+        cp ../kernel/out/arch/arm64/boot/Image-dtb . 2>/dev/null || \
+        cp ../kernel/out/arch/arm64/boot/Image.gz . 2>/dev/null || \
+        cp ../kernel/out/arch/arm64/boot/Image .
+        # 剥离 OPLUS 可能添加的 20 字节 "UNCOMPRESSED_IMG" 头
+        # (真机 boot 分区里的内核是标准 arm64 头, 需保持一致)
+        for img in Image.gz-dtb Image-dtb Image.gz Image; do
+          if [ -f "$img" ] && [ "$(head -c 16 "$img")" = "UNCOMPRESSED_IMG" ]; then
+            echo "stripping 20-byte OPLUS header from $img"
+            tail -c +21 "$img" > "$img.stripped" && mv "$img.stripped" "$img"
+            head -c 4 "$img" | od -A n -t x1
+          fi
+        done
+        # 生成 boot 镜像结构自检信息, 便于人工核对
+        echo "=== kernel image head ===" >&2
+        head -c 16 Image* 2>/dev/null | od -A n -t x1 >&2 || true
+        rm -rf .git .github
+        ZIP="AnyKernel3-PCCM00-droidspaces-ksu.zip"
+        zip -r9 "$ZIP" *
+        cp "$ZIP" ..
+        echo "Package ready: $ZIP"
+
+    - name: Upload artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: PCCM00-droidspaces-kernel
+        path: |
+          AnyKernel3-PCCM00-droidspaces-ksu.zip
+          kernel/kernel-config-base
+          kernel/out/.config
+        if-no-files-found: warn
+
+    - name: Upload build log
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: build-log
+        path: kernel/build.log
+        if-no-files-found: warn
