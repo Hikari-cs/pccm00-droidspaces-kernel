@@ -1,0 +1,171 @@
+name: PCCM00 official-list minimal namespaces
+
+# B 路线：严格按 Droidspaces 官方 Kernel-Configuration.md 的必需清单改配置
+# 关键差异（相对之前失败的 8 项版本）：
+#   1) 不启用 CONFIG_USER_NS   —— 官方 MUST HAVE 里没有它，只对应可选开关 Allow Sandboxing
+#   2) 不启用 CONFIG_CGROUP_PIDS —— 官方标为 optional（--pids-limit），且会动调度器结构
+#   3) 补齐 CONFIG_CGROUP_DEVICE / SECCOMP_FILTER / VETH / BRIDGE / TUN / OVERLAY_FS
+#   4) 保留 MODVERSIONS=y（与原厂一致，少一个变量）
+# 目的：先拿到一个"只加必需项"的 Image，用于 A 路线的 recovery 试引导。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: Checkout this repo
+      uses: actions/checkout@v4
+
+    - name: Free disk & install dependencies
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc 2>/dev/null
+        sudo apt-get update
+        sudo apt-get install -y bc build-essential libncurses5-dev libssl-dev \
+          xz-utils git bison flex libelf-dev python3 zip unzip
+
+    - name: Download NDK r21e (clang 10.0.7, factory-matching)
+      run: |
+        wget -q https://dl.google.com/android/repository/android-ndk-r21e-linux-x86_64.zip
+        unzip -q android-ndk-r21e-linux-x86_64.zip 'android-ndk-r21e/toolchains/llvm/*'
+        NDKBIN="$GITHUB_WORKSPACE/android-ndk-r21e/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        echo "=== NDK clang 版本 ==="
+        "$NDKBIN/clang" --version
+
+    - name: Download binutils 2.27 (gcc-4.9 prebuilt)
+      run: |
+        git clone --depth=1 \
+          https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 gcc-64
+        git clone --depth=1 \
+          https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 gcc-32
+        gcc-64/bin/aarch64-linux-android-ld --version | head -1
+
+    - name: Clone OPPO official kernel source
+      run: |
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_oppo_sm8150.git kernel
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_modules_and_devicetree_oppo_sm8150.git modules-repo
+        mv modules-repo/vendor ../vendor
+        ls ../vendor/oplus/kernel/oplus_performance/oppo_foreground_io_opt/ >/dev/null 2>&1 || \
+        ls kernel/block/oppo_foreground_io_opt/ >/dev/null || \
+          (echo "[FATAL] vendor symlink 放置失败"; exit 1)
+        echo "[OK] vendor symlink resolved"
+
+    - name: Apply toolchain fixes
+      run: |
+        cd kernel
+        bash ../scripts/build-fixes.sh
+        ln -sfn .. kernel/msm-4.14
+        echo "[OK] kernel/msm-4.14 -> .. symlink"
+
+    - name: Configure kernel (official droidspaces minimum)
+      run: |
+        set -e
+        cd kernel
+        mkdir -p out
+        tr -d '\r' < ../kernel-config-base > out/.config
+        echo "base lines: $(wc -l < out/.config)"
+
+        # ---- Droidspaces 官方必需项 ----
+        ./scripts/config --file out/.config \
+          --enable  NAMESPACES \
+          --enable  PID_NS \
+          --enable  IPC_NS \
+          --enable  UTS_NS \
+          --enable  SYSVIPC \
+          --enable  POSIX_MQUEUE \
+          --enable  CGROUPS \
+          --enable  CGROUP_DEVICE \
+          --enable  CGROUP_SCHED \
+          --enable  FAIR_GROUP_SCHED \
+          --enable  CGROUP_FREEZER \
+          --enable  SECCOMP \
+          --enable  SECCOMP_FILTER \
+          --enable  NET_NS \
+          --enable  VETH \
+          --enable  BRIDGE \
+          --enable  TUN \
+          --enable  BLK_DEV_LOOP \
+          --enable  EXT4_FS \
+          --enable  OVERLAY_FS \
+          --disable USER_NS \
+          --disable CGROUP_PIDS \
+          --disable MODULE_SIG_FORCE
+
+        export PATH="$GITHUB_WORKSPACE/android-ndk-r21e/toolchains/llvm/prebuilt/linux-x86_64/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        make ARCH=arm64 CC=clang O=out \
+          CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- \
+          CLANG_TRIPLE=aarch64-linux-gnu- \
+          olddefconfig
+
+        # ---- 断言：Droidspaces 必需项必须为 y ----
+        fail=0
+        for k in NAMESPACES PID_NS IPC_NS UTS_NS SYSVIPC POSIX_MQUEUE CGROUP_DEVICE SECCOMP_FILTER; do
+          v=$(grep -E "^CONFIG_${k}=y$" out/.config || true)
+          if [ -z "$v" ]; then echo "FATAL: CONFIG_${k} 不是 y"; fail=1; else echo "OK  CONFIG_${k}=y"; fi
+        done
+        # ---- 断言：不得启用的项 ----
+        for k in USER_NS CGROUP_PIDS MODULE_SIG_FORCE; do
+          if grep -qE "^CONFIG_${k}=y$" out/.config; then echo "FATAL: CONFIG_${k} 被意外启用"; fail=1; else echo "OK  CONFIG_${k} 未启用"; fi
+        done
+        # ---- 断言：启动关键链未被破坏（crux 日志教训：静默丢子树 = 零输出）----
+        for k in SCSI_UFS_CRYPTO_QTI QTI_CRYPTO_COMMON DM_VERITY EXT4_FS F2FS_FS QPNP_SMB5 DEVTMPFS_MOUNT; do
+          line=$(grep -E "^CONFIG_${k}=" out/.config || echo "(absent)")
+          echo "CHK CONFIG_${k} -> ${line}"
+        done
+        # DEVTMPFS_MOUNT 必须不是 y（Android 用 tmpfs + ueventd，内核抢先挂会换掉 /dev）
+        if grep -qE "^CONFIG_DEVTMPFS_MOUNT=y$" out/.config; then echo "FATAL: DEVTMPFS_MOUNT=y 会在开机早期换掉 /dev"; fail=1; else echo "OK  DEVTMPFS_MOUNT 未启用"; fi
+        [ "$fail" = "0" ] || exit 1
+
+        echo "=== 与 base config 的全部差异 ==="
+        tr -d '\r' < ../kernel-config-base | grep -E '^(CONFIG_|# CONFIG_)' | sort > /tmp/base.cfg
+        grep -E '^(CONFIG_|# CONFIG_)' out/.config | sort > /tmp/out.cfg
+        diff /tmp/base.cfg /tmp/out.cfg > /tmp/cfg.diff || true
+        echo "差异行数: $(grep -cE '^[<>]' /tmp/cfg.diff || true)"
+        cat /tmp/cfg.diff
+
+    - name: Build Image
+      run: |
+        set -o pipefail
+        cd kernel
+        export PATH="$GITHUB_WORKSPACE/android-ndk-r21e/toolchains/llvm/prebuilt/linux-x86_64/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        make ARCH=arm64 O=out \
+          CC=clang \
+          CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- \
+          CLANG_TRIPLE=aarch64-linux-gnu- \
+          -j$(nproc) Image 2>&1 | tee build.log
+
+        SZ=$(stat -c %s out/arch/arm64/boot/Image)
+        echo "=== built Image size: $SZ ==="
+        python3 - <<'PY'
+        import struct
+        d=open('out/arch/arm64/boot/Image','rb').read(64)
+        to,isz,fl=struct.unpack_from('<3Q',d,8)
+        print(f"text_offset=0x{to:x} image_size={isz} flags=0x{fl:x}")
+        PY
+        strings out/arch/arm64/boot/Image | grep -m1 "Linux version"
+        {
+          echo "built=$SZ"
+          echo "stock=38686736"
+          strings out/arch/arm64/boot/Image | grep -m1 "Linux version"
+        } > ../size-report.txt
+        cat ../size-report.txt
+
+    - name: Upload artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: official-ns-kernel
+        path: |
+          kernel/out/arch/arm64/boot/Image
+          kernel/out/System.map
+          size-report.txt
+          kernel/build.log
+        if-no-files-found: warn
