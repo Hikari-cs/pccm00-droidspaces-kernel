@@ -13,6 +13,9 @@ name: PCCM00 verify - zero-change factory reproduction
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -129,6 +132,36 @@ jobs:
           strings out/arch/arm64/boot/Image | grep -m1 "Linux version"
         } > ../size-report.txt
         cat ../size-report.txt
+
+    - name: Publish artifacts into repo (anonymous-readable)
+      if: always()
+      run: |
+        mkdir -p artifacts/verify
+        cp kernel/out/arch/arm64/boot/Image artifacts/verify/Image 2>/dev/null || true
+        cp kernel/out/System.map artifacts/verify/System.map 2>/dev/null || true
+        cp size-report.txt artifacts/verify/size-report.txt 2>/dev/null || true
+        cp kernel/build.log artifacts/verify/build.log 2>/dev/null || true
+        SZ=$(stat -c %s artifacts/verify/Image 2>/dev/null || echo NA)
+        {
+          echo "# verify build result (zero-change config, factory NDK clang 10.0.7)"
+          echo ""
+          echo "- Image bytes: $SZ"
+          echo "- stock bytes: 38686736"
+          echo "- run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+        } > artifacts/verify/RESULT.md
+        cat artifacts/verify/RESULT.md
+        git config user.email "kernel-bot@local"
+        git config user.name "kernel-bot"
+        git add -f artifacts/verify
+        git commit -m "result: verify Image ${SZ} bytes (zero-change)" || echo "nothing to commit"
+        BR=${GITHUB_REF_NAME:-main}
+        for i in 1 2 3 4 5; do
+          if git push origin HEAD:"$BR" 2>/dev/null; then echo "PUSH OK (attempt $i)"; break; fi
+          echo "push rejected, rebasing and retrying ($i)"
+          git fetch origin "$BR"
+          git rebase --autostash "origin/$BR" || git rebase --abort
+          sleep 5
+        done
 
     - name: Upload artifacts
       if: always()
