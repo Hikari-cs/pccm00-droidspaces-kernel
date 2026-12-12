@@ -1,0 +1,252 @@
+make[1]: Entering directory '/home/runner/work/pccm00-droidspaces-kernel/pccm00-droidspaces-kernel/kernel/out'
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_FG_IO_OPT to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_SPECIALOPT to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_STORAGE_TOOL to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_UFS_DRIVER to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_UFS_SHOW_LATENCY to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_UFSPLUS to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_EMMC_SDCARD_OPTIMIZE to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_EMMC_DRIVER to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_HEALTHINFO to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_IOMONITOR to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_TASK_CPUSTATS to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_HANS_FREEZE to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_SCHED_ASSIST to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_TP_BSPFWUPDATE to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_LOWMEM_DBG to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_QCOM_PMICWD to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_CHG_BASIC to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_NWPOWER to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_WIFI_BDF to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_CONNFCSOFT to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_AGINGTEST to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_SENSOR_SMEM to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_SSR to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_TP_BASIC to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_EDTASK_IMPROVE to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_WIFI_SLA to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_DHCP to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_PHOENIX to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_DUMPDEVICE to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_SAUPWK to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_MEMORY_ISOLATE to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_MULTI_KSWAPD to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_WIFI_MTUDETECT to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_XTOWNER_INPUT to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_SELINUX_CONTROL_LOG to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_PW_4096 to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_PXLW_IRIS5 to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_MULTI_FREEAREA to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_VIRTUAL_RESERVE_MEMORY to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_GPU_MINIDUMP to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_PROCESS_RECLAIM to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_ZRAM_OPT to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_AUDIO_FTM to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_SPEAKER_MUTE to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_MI2S_SLAVE to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_KTV to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_MUTE_DETECT to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_MEMLEAK_DETECT to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_EXFAT_SUPPORT to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_SDCARDFS_SUPPORT to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_CAMERA_OIS to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_SAU to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_BUG_COMPATIBILITY to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_MM_FEEDBACK to be a macro here
+OplusKernelEnvConfig.mk:113: make CONFIG_OPLUS_FEATURE_MM_FEEDBACK to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_BUG_STABILITY to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_BUG_DEBUG to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_ARCH_INJECT to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_ARCH_EXTENDS to be a macro here
+OplusKernelEnvConfig.mk:113: make VENDOR_EDIT to be a macro here
+OplusKernelEnvConfig.mk:113: make COLOROS_EDIT to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_POWERINFO_STANDBY to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_POWERINFO_STANDBY_DEBUG to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_POWERINFO_RPMH to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_POWERINFO_FTM to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_CAMERA_COMMON to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_ADSP_RECOVERY to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_MODEM_MINIDUMP to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_MODEM_DATA_NWPOWER to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_PERFORMANCE to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_THEIA to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_WIFI_DUALSTA_AP_BLACKLIST to be a macro here
+OplusKernelEnvConfig.mk:113: make OPLUS_FEATURE_RT_INFO to be a macro here
+OplusKernelEnvConfig.mk:226: BRAND_SHOW_FLAG:
+OplusKernelEnvConfig.mk:227: TARGET_PRODUCT:msmnile
+/home/runner/work/pccm00-droidspaces-kernel/pccm00-droidspaces-kernel/kernel/Makefile:490: TARGET_MEMLEAK_DETECT_TEST is 
+/home/runner/work/pccm00-droidspaces-kernel/pccm00-droidspaces-kernel/kernel/Makefile:491: OPLUS_MEMLEAK_DETECT is 
+  HOSTCC  scripts/basic/fixdep
+  GEN     ./Makefile
+  HOSTCC  scripts/kconfig/conf.o
+  SHIPPED scripts/kconfig/zconf.tab.c
+  SHIPPED scripts/kconfig/zconf.lex.c
+  HOSTCC  scripts/kconfig/zconf.tab.o
+  HOSTLD  scripts/kconfig/conf
+scripts/kconfig/conf  --oldconfig Kconfig
+drivers/misc/aw8697_haptic/Kconfig:1:warning: ignoring unsupported character ''
+drivers/misc/aw8697_haptic/Kconfig:2:warning: ignoring unsupported character ''
+drivers/misc/aw8697_haptic/Kconfig:3:warning: ignoring unsupported character ''
+drivers/misc/aw8697_haptic/Kconfig:4:warning: ignoring unsupported character ''
+drivers/power/oppo/Kconfig:14:warning: ignoring type redefinition of 'OPLUS_SHORT_C_BATT_CHECK' from 'tristate' to 'boolean'
+drivers/power/oppo/Kconfig:24:warning: ignoring type redefinition of 'OPLUS_SHORT_IC_CHECK' from 'tristate' to 'boolean'
+drivers/power/oppo/Kconfig:29:warning: ignoring type redefinition of 'OPLUS_SHORT_HW_CHECK' from 'tristate' to 'boolean'
+drivers/soc/oplus/system/oppo_saupwk/Kconfig:4:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/oppo_saupwk/Kconfig:5:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/oppo_saupwk/Kconfig:6:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/oppo_saupwk/Kconfig:7:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:1:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:2:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:3:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:4:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:4:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:7:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:8:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:9:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:10:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:13:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:14:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:15:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:16:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:19:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:20:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:21:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:22:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:22:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:25:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:26:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:27:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:28:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:28:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:31:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:32:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:33:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:34:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:37:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:38:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:39:warning: ignoring unsupported character ''
+drivers/soc/oplus/system/cmdline_parser/Kconfig:40:warning: ignoring unsupported character ''
+drivers/soc/oppo/Kconfig:14:warning: ignoring type redefinition of 'OPPO_DEVICE_IFNO' from 'tristate' to 'boolean'
+drivers/soc/oppo/device_info/Kconfig:1:warning: ignoring type redefinition of 'OPPO_DEVICE_IFNO' from 'tristate' to 'boolean'
+fs/of2fs/Kconfig:74:warning: environment variable OPPO_F2FS_DEBUG undefined
+*
+* Restart config...
+*
+*
+* Touchscreens
+*
+Touchscreens (INPUT_TOUCHSCREEN) [Y/n/?] y
+  ADS7846/TSC2046/AD7873 and AD(S)7843 based touchscreens (TOUCHSCREEN_ADS7846) [N/m/y/?] n
+  AD7877 based touchscreens (TOUCHSCREEN_AD7877) [N/m/y/?] n
+  Analog Devices AD7879-1/AD7889-1 touchscreen interface (TOUCHSCREEN_AD7879) [N/m/y/?] n
+  Microchip AR1020/1021 i2c touchscreen (TOUCHSCREEN_AR1021_I2C) [N/m/y/?] n
+  Atmel mXT I2C Touchscreen (TOUCHSCREEN_ATMEL_MXT) [N/m/y/?] n
+  AUO in-cell touchscreen using Pixcir ICs (TOUCHSCREEN_AUO_PIXCIR) [N/m/y/?] n
+  BU21013 based touch panel controllers (TOUCHSCREEN_BU21013) [N/m/y/?] n
+  chipone icn8318 touchscreen controller (TOUCHSCREEN_CHIPONE_ICN8318) [N/m/y/?] n
+  cy8ctmg110 touchscreen (TOUCHSCREEN_CY8CTMG110) [N/m/y/?] n
+  Cypress TTSP touchscreen (TOUCHSCREEN_CYTTSP_CORE) [N/m/y/?] n
+  Cypress TrueTouch Gen4 Touchscreen Driver (TOUCHSCREEN_CYTTSP4_CORE) [N/m/y/?] n
+  Dynapro serial touchscreen (TOUCHSCREEN_DYNAPRO) [N/m/y/?] n
+  Hampshire serial touchscreen (TOUCHSCREEN_HAMPSHIRE) [N/m/y/?] n
+  EETI touchscreen panel support (TOUCHSCREEN_EETI) [N/m/y/?] n
+  EETI eGalax multi-touch panel support (TOUCHSCREEN_EGALAX) [N/m/y/?] n
+  EETI eGalax serial touchscreen (TOUCHSCREEN_EGALAX_SERIAL) [N/m/y/?] n
+  Fujitsu serial touchscreen (TOUCHSCREEN_FUJITSU) [N/m/y/?] n
+  Goodix I2C touchscreen (TOUCHSCREEN_GOODIX) [N/m/y/?] n
+  Ilitek ILI210X based touchscreen (TOUCHSCREEN_ILI210X) [N/m/y/?] n
+  Gunze AHL-51S touchscreen (TOUCHSCREEN_GUNZE) [N/m/y/?] n
+  Elan eKTF2127 I2C touchscreen (TOUCHSCREEN_EKTF2127) [N/m/y/?] n
+  Elan eKTH I2C touchscreen (TOUCHSCREEN_ELAN) [N/m/y/?] n
+  Elo serial touchscreens (TOUCHSCREEN_ELO) [N/m/y/?] n
+  Wacom W8001 penabled serial touchscreen (TOUCHSCREEN_WACOM_W8001) [N/m/y/?] n
+  Wacom Tablet support (I2C) (TOUCHSCREEN_WACOM_I2C) [N/m/y/?] n
+  MAX11801 based touchscreens (TOUCHSCREEN_MAX11801) [N/m/y/?] n
+  MELFAS MCS-5000 touchscreen (TOUCHSCREEN_MCS5000) [N/m/y/?] n
+  MELFAS MMS114 touchscreen (TOUCHSCREEN_MMS114) [N/m/y/?] n
+  MELFAS MIP4 Touchscreen (TOUCHSCREEN_MELFAS_MIP4) [N/m/y/?] n
+  MicroTouch serial touchscreens (TOUCHSCREEN_MTOUCH) [N/m/y/?] n
+  Freescale i.MX6UL touchscreen controller (TOUCHSCREEN_IMX6UL_TSC) [N/m/y/?] n
+  iNexio serial touchscreens (TOUCHSCREEN_INEXIO) [N/m/y/?] n
+  ICS MicroClock MK712 touchscreen (TOUCHSCREEN_MK712) [N/m/y/?] n
+  Penmount serial touchscreen (TOUCHSCREEN_PENMOUNT) [N/m/y/?] n
+  EDT FocalTech FT5x06 I2C Touchscreen support (TOUCHSCREEN_EDT_FT5X06) [N/m/y/?] n
+  Touchright serial touchscreen (TOUCHSCREEN_TOUCHRIGHT) [N/m/y/?] n
+  Touchwin serial touchscreen (TOUCHSCREEN_TOUCHWIN) [N/m/y/?] n
+  PIXCIR I2C touchscreens (TOUCHSCREEN_PIXCIR) [N/m/y/?] n
+  Weida HiTech I2C touchscreen (TOUCHSCREEN_WDT87XX_I2C) [N/m/y/?] n
+  USB Touchscreen Driver (TOUCHSCREEN_USB_COMPOSITE) [N/m/y/?] n
+  Sahara TouchIT-213 touchscreen (TOUCHSCREEN_TOUCHIT213) [N/m/y/?] n
+  TSC-10/25/40 serial touchscreen support (TOUCHSCREEN_TSC_SERIO) [N/m/y/?] n
+  TSC2004 based touchscreens (TOUCHSCREEN_TSC2004) [N/m/y/?] n
+  TSC2005 based touchscreens (TOUCHSCREEN_TSC2005) [N/m/y/?] n
+  TSC2007 based touchscreens (TOUCHSCREEN_TSC2007) [N/m/y/?] n
+  Raydium I2C Touchscreen (TOUCHSCREEN_RM_TS) [N/m/y/?] n
+  Silead I2C touchscreen (TOUCHSCREEN_SILEAD) [N/m/y/?] n
+  SiS 9200 family I2C touchscreen (TOUCHSCREEN_SIS_I2C) [N/m/y/?] n
+  Sitronix ST1232 touchscreen controllers (TOUCHSCREEN_ST1232) [N/m/y/?] n
+  STMicroelectronics STMFTS touchscreen (TOUCHSCREEN_STMFTS) [N/m/y/?] n
+  Samsung SUR40 (Surface 2.0/PixelSense) touchscreen (TOUCHSCREEN_SUR40) [N/m/y/?] n
+  Ntrig/Microsoft Surface 3 SPI touchscreen (TOUCHSCREEN_SURFACE3_SPI) [N/m/y/?] n
+  Semtech SX8654 touchscreen (TOUCHSCREEN_SX8654) [N/m/y/?] n
+  TPS6507x based touchscreens (TOUCHSCREEN_TPS6507X) [N/m/y/?] n
+  Zeitec ZET6223 touchscreen driver (TOUCHSCREEN_ZET6223) [N/m/y/?] n
+  Neonode zForce infrared touchscreens (TOUCHSCREEN_ZFORCE) [N/m/y/?] n
+  ROHM BU21023/24 Dual touch support resistive touchscreens (TOUCHSCREEN_ROHM_BU21023) [N/m/y/?] n
+  STMicroelectronics Touchscreen Driver (TOUCHSCREEN_ST) [N/y/?] n
+  Himax touchpanel CHIPSET (TOUCHSCREEN_HIMAX_CHIPSET) [N/y/?] n
+  Synaptics DSX Touchscreen Driver (TOUCHSCREEN_SYNAPTICS_DSX) [N/y/?] n
+  *
+  * Synaptics DSX touchscreen
+  *
+  Synaptics DSX touchscreen (TOUCHSCREEN_SYNAPTICS_DSX) [N/y/?] n
+  Synaptics TCM Touchscreen Driver (TOUCHSCREEN_SYNAPTICS_TCM) [N/y/?] n
+  *
+  * Synaptics TCM touchscreen
+  *
+  Synaptics TCM touchscreen (TOUCHSCREEN_SYNAPTICS_TCM) [N/y/?] n
+  OPLUS platform tp module used (TOUCHPANEL_MTK_PLATFORM) [N/y/?] n
+  mk6360 pmic init (TOUCHPANEL_LATE_INIT) [N/y/?] n
+  OPLUS touchpanel driver update qos (TOUCHIRQ_UPDATE_QOS) [Y/n/?] y
+  OPLUS platform tp module used (TOUCHPANEL_NEW_SET_IRQ_WAKE) [N/y/?] n
+  OPLUS tp module (TOUCHPANEL_OPLUS) [Y/n/?] y
+  OPLUS apk node create (OPLUS_TP_APK) [N/y/?] n
+  Multiple noflash TPs using (TOUCHPANEL_MULTI_NOFLASH) [N/y/?] n
+  TP Synaptics_IC enable or not for OPLUS (TOUCHPANEL_SYNAPTICS) [Y/n/?] y
+  TP Synaptics_IC enable or not for OPLUS (TOUCHPANEL_FOCAL) [N/y/?] n
+  TP Synaptics_IC enable or not for OPLUS (TOUCHPANEL_GOODIX) [N/y/?] n
+  TP Nova_IC enable or not for OPLUS (TOUCHPANEL_NOVA) [Y/n/?] y
+  TP HIMAX_IC enable or not for OPLUS (TOUCHPANEL_HIMAX) [N/y/?] n
+  TP samsung IC enable or not for OPLUS (TOUCHPANEL_SAMSUNG) [Y/n/?] y
+  TP ilitek IC enable or not for OPLUS (TOUCHPANEL_ILITEK) [N/y/?] n
+  TP chipone IC enable or not for OPLUS (TOUCHPANEL_CHIPONE) [N/y/?] (NEW) 
+  TP Synaptics_S3508 IC enable or not for OPLUS (TOUCHPANEL_SYNAPTICS_S3508) [N/y/?] n
+  TP Synaptics_S3508 IC enable or not for OPLUS (TOUCHPANEL_SYNAPTICS_S3320) [N/y/?] n
+  TP Synaptics_S3508 IC enable or not for OPLUS (TOUCHPANEL_SYNAPTICS_S3706) [Y/n/?] y
+  TP Synaptics_S3508 IC enable or not for OPLUS (TOUCHPANEL_SYNAPTICS_S4322) [N/y/?] n
+  TP Synaptics_TD4310 IC enable or not for OPLUS (TOUCHPANEL_SYNAPTICS_TD4310) [N/y/?] n
+  Synaptics TCM touchscreen (TOUCHPANEL_SYNAPTICS_TCM) [N/y/?] n
+  Synaptics TCM touchscreen (TOUCHPANEL_SYNAPTICS_TCM_ONCELL) [N/y/?] n
+  TP Synaptics_S3508 IC enable or not for OPLUS (TOUCHPANEL_SYNAPTICS_S1302) [N/y/?] n
+  Synaptics TCM touchscreen (TOUCHPANEL_SYNAPTICS_TD4320_NOFLASH) [N/y/?] n
+  Synaptics TCM touchscreen (TOUCHPANEL_SYNAPTICS_TD4330_NOFLASH) [N/y/?] n
+  TP td4160 IC enable or not for  OPLUS (TOUCHPANEL_SYNAPTICS_TD4160) [N/y/?] (NEW) 
+  TP nova nt36672C IC add digital noise test or not for OPLUS (TOUCHPANEL_NT_DIGITALNOISE_TEST) [N/y/?] n
+  Stylus support or not for Novatek Touch Panel Driver (TOUCHPANEL_NT_PEN_SUPPORT) [Y/n/?] (NEW) 
+  TP nova nt36672 IC enable or not for OPLUS (TOUCHPANEL_NOVA_NT36672) [N/y/?] n
+  TP nova nt36525 IC enable or not for OPLUS (TOUCHPANEL_NOVA_NT36525) [N/y/?] n
+  TP nova nt36672 IC enable or not for OPLUS (TOUCHPANEL_NOVA_NT36672) [N/y/?] n
+  TP nova nt36672 IC enable or not for OPLUS (TOUCHPANEL_NOVA_NT36672_NOFLASH) [N/y/?] n
+  TP nova nt36525 IC enable or not for OPLUS (TOUCHPANEL_NOVA_NT36525_NOFLASH) [N/y/?] n
+  TP nova nt36525B IC enable or not for OPLUS (TOUCHPANEL_NOVA_NT36525B_NOFLASH) [N/y/?] n
+  TP nova nt36672C IC enable or not for OPLUS (TOUCHPANEL_NOVA_NT36672C_NOFLASH) [Y/n/?] y
+  TP nova nt36523 IC enable or not for OPLUS (TOUCHPANEL_NOVA_NT36523_NOFLASH) [N/y/?] (NEW) 
+  TP Samsung s6sy791 IC enable or not for OPLUS (TOUCHPANEL_SAMSUNG_S6SY791) [N/y/?] n
+  TP Samsung s6sy792 IC enable or not for OPLUS (TOUCHPANEL_SAMSUNG_S6SY792) [N/y/?] n
+  TP Samsung s6sy761 IC enable or not for OPLUS (TOUCHPANEL_SAMSUNG_S6SY761) [Y/n/?] y
+  TP Samsung s6sy761 IC enable or not for OPLUS (TOUCHPANEL_SAMSUNG_S6D7AT0) [N/y/?] n
+  TP Samsung s6sy771 IC enable or not for OPLUS (TOUCHPANEL_SAMSUNG_S6SY771) [N/y/?] n
+#
+# configuration written to .config
+#
+make[1]: Leaving directory '/home/runner/work/pccm00-droidspaces-kernel/pccm00-droidspaces-kernel/kernel/out'
