@@ -1,0 +1,165 @@
+name: PCCM00 PROBE - staged panic ladder (binary boot-stage signal)
+
+# 目的：不再靠 adb / dmesg（失败内核根本不给 adb），改用**物理可见信号**二分定位。
+#
+# 手法：在 init/main.c 两个确定的阶段插入 panic()，cmdline 带 panic=5：
+#   · 到达该阶段 → panic → PSCI 复位 → 手机自动重启（OPPO logo 闪一下重来）
+#                      反复重启 = 明确的"到达"信号
+#   · 没到达     → 停在静态 OPPO logo，永远不动 = "没到达"信号
+#
+# PROBEA = start_kernel 里 console_init() 之后
+#          到达 ⇒ 汇编入口 __primary_switch/MMU/relocation、setup_arch（DT/PSCI/内存）、
+#                 mm_init、sched_init 全部正常。故障在 initcall 阶段或更晚。
+# PROBEB = kernel_init_freeable() 里 do_basic_setup() 之后
+#          到达 ⇒ 全部 initcall（即所有驱动 probe）都跑完了。故障在
+#                 prepare_namespace / 执行 /init 之后（用户态或厂商模块）。
+#
+# 判读矩阵：
+#   A ✗ B ✗  → 极早期（汇编/MMU/setup_arch）就死了 → 目标转向镜像装载与早期代码
+#   A ✓ B ✗  → 死在某个 initcall → 逐个 initcall 再二分
+#   A ✓ B ✓  → 内核本身完全健康 → 故障在用户态 / 厂商模块加载
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [PROBEA, PROBEB]
+
+    steps:
+    - name: Checkout this repo
+      uses: actions/checkout@v4
+
+    - name: Free disk and install dependencies
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc 2>/dev/null
+        sudo apt-get update
+        sudo apt-get install -y bc build-essential libncurses5-dev libssl-dev \
+          xz-utils git bison flex libelf-dev python3 zip unzip
+
+    - name: Download clang 10.0.7 + gcc-4.9 binutils
+      run: |
+        git clone --depth=1 -b 10 https://github.com/AOSP-10/prebuilts_clang_host_linux-x86_clang-r377782c clang-10
+        clang-10/bin/clang --version
+        git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 gcc-64
+        git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 gcc-32
+        gcc-64/bin/aarch64-linux-android-ld --version | head -1
+
+    - name: Clone OPPO official kernel source
+      run: |
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_oppo_sm8150.git kernel
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_modules_and_devicetree_oppo_sm8150.git modules-repo
+        mv modules-repo/vendor ../vendor
+        ls ../vendor/oplus/kernel/ >/dev/null || (echo "[FATAL] vendor 放置失败"; exit 1)
+
+    - name: Apply toolchain fixes
+      run: |
+        cd kernel
+        bash ../scripts/build-fixes.sh
+        ln -sfn .. msm-4.14
+        echo "[OK] msm-4.14 -> .. symlink"
+
+    - name: Configure (faithful oldconfig + ns + KALLSYMS repair)
+      run: |
+        set -e
+        cd kernel
+        V="${{ matrix.variant }}"
+        export PATH="$GITHUB_WORKSPACE/clang-10/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        rm -rf out && mkdir -p out
+        tr -d '\r' < ../kernel-config-base > out/.config
+        ./scripts/config --file out/.config \
+          --enable PID_NS --enable IPC_NS --enable SYSVIPC \
+          --enable POSIX_MQUEUE --enable CGROUP_DEVICE \
+          --disable MODULE_SIG_FORCE
+        yes "" | make ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          oldconfig > ../oldconfig-$V.log 2>&1 || { echo "[FATAL] oldconfig 失败"; tail -40 ../oldconfig-$V.log; exit 1; }
+        if ! grep -q '^CONFIG_KALLSYMS_BASE_RELATIVE=y' out/.config; then
+          sed -i 's/^# CONFIG_KALLSYMS_BASE_RELATIVE is not set/CONFIG_KALLSYMS_BASE_RELATIVE=y/' out/.config
+          grep -q '^CONFIG_KALLSYMS_BASE_RELATIVE=y' out/.config || echo 'CONFIG_KALLSYMS_BASE_RELATIVE=y' >> out/.config
+        fi
+        grep -E '^CONFIG_(KALLSYMS|KALLSYMS_BASE_RELATIVE|NAMESPACES|PID_NS|IPC_NS|SYSVIPC|POSIX_MQUEUE|CGROUP_DEVICE|MODVERSIONS|MODULE_SIG_FORCE|LOCALVERSION)=' out/.config | sort | tee ../keys-$V.txt
+
+    - name: Inject boot-stage panic probe
+      run: |
+        set -e
+        cd kernel
+        V="${{ matrix.variant }}"
+        if [ "$V" = "PROBEA" ]; then
+          perl -0777 -pi -e 's{^(\tconsole_init\(\);)$}{$1\n\tpanic("PROBEA: console_init reached");}m' init/main.c
+          grep -q 'PROBEA: console_init reached' init/main.c || { echo "[FATAL] PROBEA 注入失败"; exit 1; }
+        else
+          perl -0777 -pi -e 's{^(\tdo_basic_setup\(\);)$}{$1\n\tpanic("PROBEB: all initcalls done");}m' init/main.c
+          grep -q 'PROBEB: all initcalls done' init/main.c || { echo "[FATAL] PROBEB 注入失败"; exit 1; }
+        fi
+        echo "=== 注入点上下文 ==="
+        grep -n -B3 -A3 'panic("PROB' init/main.c
+
+    - name: Build Image
+      run: |
+        set +e
+        cd kernel
+        V="${{ matrix.variant }}"
+        export PATH="$GITHUB_WORKSPACE/clang-10/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        make ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          -j$(nproc) Image > build-$V.log 2>&1
+        echo "[$V make exit=$?]"
+        grep -iE "undefined reference|Error [0-9]|error:|No rule to make" build-$V.log | head -25
+        if [ -f out/arch/arm64/boot/Image ]; then
+          SZ=$(stat -c %s out/arch/arm64/boot/Image)
+          echo "### $V Image = $SZ (stock 38686736, delta $((SZ-38686736)))"
+          python3 -c "import struct; d=open('out/arch/arm64/boot/Image','rb').read(64); print('$V code0=0x%x text_offset=0x%x image_size=%d flags=0x%x'%(struct.unpack_from('<I',d,0)[0],*struct.unpack_from('<3Q',d,8)))"
+          grep -a -o "PROBE[AB]: [a-z_ ]*" out/arch/arm64/boot/Image | head -5
+        else
+          echo "### $V 没有产出 Image"
+        fi
+        exit 0
+
+    - name: Publish to branch art-${{ matrix.variant }}
+      if: always()
+      run: |
+        set +e
+        V="${{ matrix.variant }}"
+        SZ=$(stat -c %s kernel/out/arch/arm64/boot/Image 2>/dev/null || echo NA)
+        DST=artifacts/$V
+        mkdir -p $DST
+        cp kernel/out/arch/arm64/boot/Image $DST/Image 2>/dev/null
+        cp kernel/out/System.map $DST/System.map 2>/dev/null
+        cp kernel/build-$V.log $DST/build.log 2>/dev/null
+        cp keys-$V.txt $DST/keys.txt 2>/dev/null
+        {
+          echo "# $V"
+          echo ""
+          echo "- Image = $SZ (stock 38686736)"
+          echo "- run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo ""
+          echo "## 注入的探针"
+          echo '```'
+          grep -n -B2 -A2 'panic("PROB' kernel/init/main.c 2>/dev/null
+          echo '```'
+          echo "## 关键配置"; echo '```'; cat keys-$V.txt 2>/dev/null; echo '```'
+          echo "## 尾部日志"; echo '```'; tail -20 kernel/build-$V.log 2>/dev/null; echo '```'
+        } > $DST/RESULT.md
+        cat $DST/RESULT.md
+        git config user.email "kernel-bot@local"
+        git config user.name "kernel-bot"
+        git checkout -B art-$V
+        git add -A -f $DST
+        git commit -m "art-$V: Image=$SZ" || echo "nothing to commit"
+        for i in 1 2 3; do
+          if git push -f origin art-$V; then echo "PUSH OK"; break; fi
+          sleep 5
+        done
+        exit 0
