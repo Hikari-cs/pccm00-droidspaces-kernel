@@ -1,0 +1,170 @@
+name: PCCM00 COMM3 - community base, KSU stubbed out
+
+# 前两轮的教训：
+#   COMM  ：clone KernelSU main  → undefined ksu_handle_faccessat / ksu_handle_vfs_read
+#   COMM2 ：钉到子模块提交 acc37fb → 仍缺 ksu_handle_devpts（树里 2024-05 的提交已改用新版 KSU 挂钩）
+#   → 这棵树的 ksu_* 调用是无条件的（无 #ifdef 守卫），而它自己的 CI 是拉 KernelSU 默认分支，
+#     本来就不可复现。我们不依赖 KernelSU（Magisk 已提供 root）。
+#
+# 本工作流：关闭 CONFIG_KSU + 自动为树内引用到的每个 ksu_xxx() 生成空实现桩（返回 0）。
+#   KSU 钩子返回 0 的语义就是「不做拦截、按原流程继续」，等价于无 KSU 的原厂行为。
+#
+# 变体：COMM0（配置零改动） / COMM1（+PID_NS IPC_NS SYSVIPC POSIX_MQUEUE CGROUP_DEVICE）
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [COMM0, COMM1]
+
+    steps:
+    - name: Checkout this repo
+      uses: actions/checkout@v4
+
+    - name: Free disk and install dependencies
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc 2>/dev/null
+        sudo apt-get update
+        sudo apt-get install -y bc build-essential libncurses5-dev libssl-dev \
+          xz-utils git bison flex libelf-dev python3 zip unzip
+
+    - name: Download clang 10.0.7 + gcc-4.9 binutils
+      run: |
+        git clone --depth=1 -b 10 https://github.com/AOSP-10/prebuilts_clang_host_linux-x86_clang-r377782c clang-10
+        clang-10/bin/clang --version | head -2
+        git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 gcc-64
+        git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 gcc-32
+
+    - name: Clone community kernel
+      run: |
+        set -e
+        git clone --depth=1 -b ksu https://github.com/guh0613/android_kernel_oppo_sm8150.git kernel
+        echo "[OK] kernel: $(git -C kernel log --oneline -1)"
+        rm -rf kernel/KernelSU
+        echo "[OK] 已移除 KernelSU 子目录"
+
+    - name: Apply toolchain fixes + stub KSU hooks
+      run: |
+        set -e
+        cd kernel
+        bash ../scripts/build-fixes.sh
+        if [ ! -e msm-4.14 ]; then ln -sfn .. msm-4.14; echo "[+] msm-4.14 symlink created"; else echo "[=] msm-4.14 已存在"; fi
+        echo "=== 强制 base-relative ==="
+        grep -n 'CONFIG_KALLSYMS_BASE_RELATIVE' scripts/link-vmlinux.sh | head -3
+        sed -i 's/if \[ -n "${CONFIG_KALLSYMS_BASE_RELATIVE}" \]; then/if true; then/' scripts/link-vmlinux.sh
+        echo "改写后 if true 数量: $(grep -c 'if true; then' scripts/link-vmlinux.sh)"
+        echo "=== 收集树内引用的 ksu_ 函数符号 ==="
+        SYMS=$(grep -rhoE 'ksu_[a-zA-Z0-9_]+[[:space:]]*\(' --include='*.c' --include='*.h' \
+                 fs kernel mm drivers include net ipc security init 2>/dev/null \
+               | sed -E 's/[[:space:]]*\($//' | sort -u)
+        echo "$SYMS" | tr '\n' ' '; echo
+        N=$(echo "$SYMS" | grep -c . || true)
+        echo "[INFO] 共 $N 个符号"
+        mkdir -p ../stub
+        {
+          echo "/* auto-generated: KernelSU hooks stubbed out (CONFIG_KSU disabled) */"
+          echo "#include <linux/kernel.h>"
+          echo
+          for s in $SYMS; do
+            echo "int $s(void) { return 0; }"
+          done
+        } > init/ksu_stubs.c
+        echo "--- 桩文件预览 ---"; head -12 init/ksu_stubs.c
+        echo "--- 加入 init/Makefile ---"
+        grep -q 'ksu_stubs' init/Makefile || echo 'obj-y += ksu_stubs.o' >> init/Makefile
+        tail -3 init/Makefile
+
+    - name: Configure variant
+      run: |
+        set -e
+        cd kernel
+        V="${{ matrix.variant }}"
+        export PATH="$GITHUB_WORKSPACE/clang-10/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        rm -rf out && mkdir -p out
+        make ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          19081_debug_defconfig > ../defconfig-$V.log 2>&1 || { echo "[FATAL] defconfig 失败"; tail -30 ../defconfig-$V.log; exit 1; }
+        ./scripts/config --file out/.config --disable KSU
+        if [ "$V" = "COMM1" ]; then
+          ./scripts/config --file out/.config \
+            --enable PID_NS --enable IPC_NS --enable SYSVIPC \
+            --enable POSIX_MQUEUE --enable CGROUP_DEVICE
+        fi
+        yes "" | make ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          oldconfig > ../oldconfig-$V.log 2>&1 || true
+        echo "[OK] .config 行数 $(wc -l < out/.config)"
+        cp out/.config ../base-$V.config
+        echo "--- 断言 ---"
+        for k in PID_NS IPC_NS SYSVIPC POSIX_MQUEUE CGROUP_DEVICE NAMESPACES UTS_NS; do
+          grep -E "^CONFIG_$k=" out/.config || echo "[不带] $k"
+        done
+        grep -E '^CONFIG_KSU=|^# CONFIG_KSU ' out/.config || echo "[OK] KSU 未启用"
+        grep -E '^CONFIG_(KALLSYMS|KALLSYMS_ALL|NAMESPACES|PID_NS|IPC_NS|UTS_NS|NET_NS|SYSVIPC|POSIX_MQUEUE|CGROUP_DEVICE|CGROUP_PIDS|USER_NS|MODULE_SIG_FORCE|MODVERSIONS|LOCALVERSION)=' out/.config | sort | tee ../keys-$V.txt
+
+    - name: Build Image
+      run: |
+        set +e
+        cd kernel
+        V="${{ matrix.variant }}"
+        export PATH="$GITHUB_WORKSPACE/clang-10/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        make ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          -j$(nproc) Image > build-$V.log 2>&1
+        echo "[$V make exit=$?]"
+        grep -iE "undefined reference|Error [0-9]|error:" build-$V.log | head -25
+        tail -15 build-$V.log
+        if [ -f out/arch/arm64/boot/Image ]; then
+          SZ=$(stat -c %s out/arch/arm64/boot/Image)
+          echo "### $V Image = $SZ (stock 38686736, delta $((SZ-38686736)))"
+          python3 -c "import struct; d=open('out/arch/arm64/boot/Image','rb').read(64); to,isz,fl=struct.unpack_from('<3Q',d,8); print('$V code0=0x%x image_size=%d text_offset=0x%x flags=0x%x'%(struct.unpack_from('<I',d,0)[0],isz,to,fl))"
+          echo "--- kallsyms 形态 ---"
+          grep -E ' (kallsyms_addresses|kallsyms_offsets|kallsyms_relative_base)$' out/System.map || echo "(未见 kallsyms 表符号)"
+        else
+          echo "### $V 没有产出 Image"
+        fi
+        exit 0
+
+    - name: Publish to branch art-${{ matrix.variant }}
+      if: always()
+      run: |
+        set +e
+        V="${{ matrix.variant }}"
+        SZ=$(stat -c %s kernel/out/arch/arm64/boot/Image 2>/dev/null || echo NA)
+        DST=artifacts/$V
+        mkdir -p $DST
+        cp kernel/out/arch/arm64/boot/Image $DST/Image 2>/dev/null
+        cp kernel/out/System.map $DST/System.map 2>/dev/null
+        cp kernel/build-$V.log $DST/build.log 2>/dev/null
+        cp keys-$V.txt $DST/keys.txt 2>/dev/null
+        {
+          echo "# $V"
+          echo ""
+          echo "- Image = $SZ (stock 38686736)"
+          echo "- run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo ""
+          echo "## 关键配置"; echo '```'; cat keys-$V.txt 2>/dev/null; echo '```'
+          echo "## kallsyms 形态"; echo '```'; grep -E ' (kallsyms_addresses|kallsyms_offsets|kallsyms_relative_base)$' kernel/out/System.map 2>/dev/null; echo '```'
+          echo "## 尾部日志"; echo '```'; tail -20 kernel/build-$V.log 2>/dev/null; echo '```'
+        } > $DST/RESULT.md
+        cat $DST/RESULT.md
+        git config user.email "kernel-bot@local"
+        git config user.name "kernel-bot"
+        git checkout -B art-$V
+        git add -A -f $DST
+        git commit -m "art-$V: Image=$SZ" || echo "nothing to commit"
+        for i in 1 2 3; do
+          if git push -f origin art-$V; then echo "PUSH OK"; break; fi
+          sleep 5
+        done
+        exit 0
