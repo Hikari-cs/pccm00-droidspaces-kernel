@@ -56,6 +56,14 @@ jobs:
         ln -sfn .. kernel/msm-4.14
         echo "[OK] kernel/msm-4.14 -> .. symlink"
 
+    - name: Ground truth - KALLSYMS_BASE_RELATIVE in this tree
+      run: |
+        cd kernel
+        echo "=== init/Kconfig 定义 ==="
+        grep -B 2 -A 10 'config KALLSYMS_BASE_RELATIVE' init/Kconfig
+        echo "=== 基线配置里的值 ==="
+        grep -E '^CONFIG_(KALLSYMS|KALLSYMS_ALL|KALLSYMS_BASE_RELATIVE)=' ../kernel-config-base
+
     - name: Variant A - factory config, NO olddefconfig
       run: |
         set +e
@@ -106,6 +114,7 @@ jobs:
           --enable NAMESPACES --enable PID_NS --enable IPC_NS --enable UTS_NS \
           --enable SYSVIPC --enable POSIX_MQUEUE --enable CGROUP_DEVICE \
           --enable SECCOMP --enable SECCOMP_FILTER \
+          --enable KALLSYMS --enable KALLSYMS_ALL --enable KALLSYMS_BASE_RELATIVE \
           --disable MODULE_SIG_FORCE
         make ARCH=arm64 O=outB CC=clang CROSS_COMPILE=aarch64-linux-android- \
           CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
