@@ -1,0 +1,143 @@
+name: PCCM00 verify - zero-change factory reproduction
+
+# 判定实验（不刷机也能得出结论）
+# 目的：用「原厂 config 一字不改 + 原厂同款 NDK clang 10.0.7」编译，
+#      看能否复现出厂 Image 的 38,686,736 字节。
+#
+# 判据：
+#   size == 38686736  -> 我们完全复现了出厂构建，那卡 logo 的元凶就是那 8 项 config 改动
+#   size != 38686736  -> 公开源码 / 工具链与出厂不一致，ColorOS 12 路线终止，转 AOSP ROM
+#
+# 本工作流不做任何配置修改（不加 namespace、不动 MODULE_SIG_FORCE）。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: Checkout this repo
+      uses: actions/checkout@v4
+
+    - name: Free disk & install dependencies
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc 2>/dev/null
+        sudo apt-get update
+        sudo apt-get install -y bc build-essential libncurses5-dev libssl-dev \
+          xz-utils git bison flex libelf-dev python3 zip unzip
+
+    - name: Download NDK r21e (clang 10.0.7, factory-matching)
+      run: |
+        # 出厂内核版本串：clang version 10.0.7 for Android NDK
+        # NDK r21e 正是 clang 10.0.7，这是唯一可能匹配出厂的工具链
+        wget -q https://dl.google.com/android/repository/android-ndk-r21e-linux-x86_64.zip
+        unzip -q android-ndk-r21e-linux-x86_64.zip 'android-ndk-r21e/toolchains/llvm/*'
+        NDKBIN="$GITHUB_WORKSPACE/android-ndk-r21e/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        ls "$NDKBIN" | head
+        echo "=== NDK clang 版本（期望: 10.0.7）==="
+        "$NDKBIN/clang" --version
+
+    - name: Download binutils 2.27 (gcc-4.9 prebuilt)
+      run: |
+        git clone --depth=1 \
+          https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 gcc-64
+        git clone --depth=1 \
+          https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 gcc-32
+        echo "=== GNU ld 版本（出厂: binutils 2.27）==="
+        gcc-64/bin/aarch64-linux-android-ld --version | head -1
+
+    - name: Clone OPPO official kernel source
+      run: |
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_oppo_sm8150.git kernel
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_modules_and_devicetree_oppo_sm8150.git modules-repo
+        mv modules-repo/vendor ../vendor
+        ls ../vendor/oplus/kernel/oplus_performance/oppo_foreground_io_opt/ >/dev/null 2>&1 || \
+        ls kernel/block/oppo_foreground_io_opt/ >/dev/null || \
+          (echo "[FATAL] vendor symlink 放置失败"; exit 1)
+        echo "[OK] vendor symlink resolved"
+
+    - name: Apply toolchain fixes
+      run: |
+        cd kernel
+        bash ../scripts/build-fixes.sh
+        ln -sfn .. kernel/msm-4.14
+        echo "[OK] kernel/msm-4.14 -> .. symlink"
+
+    - name: Configure kernel (ZERO modifications)
+      run: |
+        cd kernel
+        export PATH="$GITHUB_WORKSPACE/android-ndk-r21e/toolchains/llvm/prebuilt/linux-x86_64/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        mkdir -p out
+        tr -d '\r' < ../kernel-config-base > out/.config
+        echo "base lines: $(wc -l < out/.config)"
+        # 一字不改，只做 kconfig 解析（olddefconfig 会重算无 prompt 的符号，这是内核自身行为）
+        make ARCH=arm64 CC=clang O=out \
+          CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- \
+          CLANG_TRIPLE=aarch64-linux-gnu- \
+          olddefconfig
+        echo "=== 与原厂 config 的差异（应只有 kconfig 自动重算项）==="
+        tr -d '\r' < ../kernel-config-base | grep -E '^(CONFIG_|# CONFIG_)' | sort > /tmp/base.cfg
+        grep -E '^(CONFIG_|# CONFIG_)' out/.config | sort > /tmp/out.cfg
+        diff /tmp/base.cfg /tmp/out.cfg > /tmp/cfg.diff || true
+        cat /tmp/cfg.diff
+        echo "差异行数: $(grep -cE '^[<>]' /tmp/cfg.diff || true)"
+        grep -q '^CONFIG_KALLSYMS=y' out/.config || { echo "[FATAL] base config 未被读取"; exit 1; }
+
+    - name: Build Image (factory parameters only)
+      run: |
+        set -o pipefail
+        cd kernel
+        export PATH="$GITHUB_WORKSPACE/android-ndk-r21e/toolchains/llvm/prebuilt/linux-x86_64/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        make ARCH=arm64 O=out \
+          CC=clang \
+          CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- \
+          CLANG_TRIPLE=aarch64-linux-gnu- \
+          -j$(nproc) Image 2>&1 | tee build.log
+
+        SZ=$(stat -c %s out/arch/arm64/boot/Image)
+        echo "================ 判定 ================"
+        echo "built Image : $SZ"
+        echo "stock Image : 38686736"
+        echo "delta       : $((SZ - 38686736))"
+        python3 - <<'PY'
+        import struct
+        d=open('out/arch/arm64/boot/Image','rb').read(64)
+        to,isz,fl=struct.unpack_from('<3Q',d,8)
+        print(f"text_offset=0x{to:x} image_size={isz} flags=0x{fl:x}")
+        print("stock      : text_offset=0x80000 image_size=45137920 flags=0xa")
+        print("IMAGE_SIZE_MATCH:", isz==45137920)
+        PY
+        echo "=== 编译出来实际使用的编译器 ==="
+        strings out/arch/arm64/boot/Image | grep -m1 "Linux version"
+        echo "=== vmlinux 段大小 ==="
+        size out/vmlinux
+        echo "=== 关键段边界 ==="
+        grep -E " (_text|_etext|_sdata|_edata|__bss_start|_end)$" out/System.map | head -10
+
+        {
+          echo "built=$SZ"
+          echo "stock=38686736"
+          echo "match=$([ "$SZ" = "38686736" ] && echo YES || echo NO)"
+          strings out/arch/arm64/boot/Image | grep -m1 "Linux version"
+        } > ../size-report.txt
+        cat ../size-report.txt
+
+    - name: Upload artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: verify-kernel
+        path: |
+          kernel/out/arch/arm64/boot/Image
+          kernel/out/System.map
+          size-report.txt
+          kernel/build.log
+        if-no-files-found: warn
