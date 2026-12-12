@@ -1,23 +1,24 @@
-name: PCCM00 PROBE - staged panic ladder (binary boot-stage signal)
+name: PCCM00 PROBE - cmdline-gated panic ladder (one Image, probe_stage=1..3)
 
-# 目的：不再靠 adb / dmesg（失败内核根本不给 adb），改用**物理可见信号**二分定位。
+# 目的：失败的内核根本不给 adb / dmesg / pstore（已实测：pstore 无后端、dmesg 环形缓冲只剩 2s 之后、
+# printk.disable_uart=1、无 KEXEC/DEVMEM/PROC_KCORE）。所以只能靠**物理可见信号**二分。
 #
-# 手法：在 init/main.c 两个确定的阶段插入 panic()，cmdline 带 panic=5：
-#   · 到达该阶段 → panic → PSCI 复位 → 手机自动重启（OPPO logo 闪一下重来）
-#                      反复重启 = 明确的"到达"信号
-#   · 没到达     → 停在静态 OPPO logo，永远不动 = "没到达"信号
+# 手法：在 init/main.c 里放多个带编号的探针，由 **cmdline 的 probe_stage=N** 选择命中哪一个：
+#   probe_stage=0 → 一个都不触发（这个 Image 同时就是正式内核）
+#   probe_stage=1 → console_init() 之后 panic
+#   probe_stage=2 → kernel_init_freeable() 的 do_basic_setup() 之后 panic（= 全部 initcall 跑完）
+#   probe_stage=3 → kernel_init() 的 async_synchronize_full() 之后 panic（= 即将执行 /init）
+# 配合 cmdline 的 panic=5，命中即 PSCI 复位 → 手机自己重启 / 掉回 fastboot = 明确的"到达"信号；
+# 不命中则停在静态 OPPO logo 永不动 = "没到达"信号。
 #
-# PROBEA = start_kernel 里 console_init() 之后
-#          到达 ⇒ 汇编入口 __primary_switch/MMU/relocation、setup_arch（DT/PSCI/内存）、
-#                 mm_init、sched_init 全部正常。故障在 initcall 阶段或更晚。
-# PROBEB = kernel_init_freeable() 里 do_basic_setup() 之后
-#          到达 ⇒ 全部 initcall（即所有驱动 probe）都跑完了。故障在
-#                 prepare_namespace / 执行 /init 之后（用户态或厂商模块）。
+# 关键收益：一个 Image 覆盖所有阶段。换阶段只要本地用 tools/mkboot_local.py 改 cmdline 重打 boot.img
+# （秒级），再 fastboot 刷一次，不用重新跑 CI。
 #
 # 判读矩阵：
-#   A ✗ B ✗  → 极早期（汇编/MMU/setup_arch）就死了 → 目标转向镜像装载与早期代码
-#   A ✓ B ✗  → 死在某个 initcall → 逐个 initcall 再二分
-#   A ✓ B ✓  → 内核本身完全健康 → 故障在用户态 / 厂商模块加载
+#   1✗ → 极早期（__primary_switch / MMU / relocation / setup_arch) 就死
+#   1✓ 2✗ → 死在某个 initcall（驱动 probe）
+#   1✓ 2✓ 3✗ → initcall 全过，死在 prepare_namespace / 执行 /init 之间
+#   1✓ 2✓ 3✓ → 内核完全健康，故障在用户态或厂商模块
 
 on:
   workflow_dispatch:
@@ -28,10 +29,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [PROBEA, PROBEB]
 
     steps:
     - name: Checkout this repo
@@ -67,11 +64,11 @@ jobs:
         bash ../scripts/build-fixes.sh
         # OPPO 的 drivers/power/oppo/charger_ic/oplus_battery_msm8150Q.h 里有
         #   #include "../../../../kernel/msm-4.14/drivers/power/supply/qcom/storm-watch.h"
-        # 从 kernel/drivers/power/oppo/charger_ic 向上四级到 kernel/，再拼 kernel/msm-4.14，
-        # 所以必须存在 kernel/kernel/msm-4.14 -> .. 这一层。
+        # 从 kernel/drivers/power/oppo/charger_ic 向上四级回到 kernel/，再拼 kernel/msm-4.14，
+        # 所以必须存在 kernel/kernel/msm-4.14 -> .. 这一层，否则 oplus_stm.o 编译失败。
         mkdir -p kernel
         ln -sfn .. kernel/msm-4.14
-        ls -l msm-4.14 kernel/msm-4.14
+        ls -l kernel/msm-4.14
         test -f kernel/msm-4.14/drivers/power/supply/qcom/storm-watch.h \
           || { echo "[FATAL] kernel/kernel/msm-4.14 链接无效"; exit 1; }
         echo "[OK] kernel/kernel/msm-4.14 -> .. 有效"
@@ -80,7 +77,6 @@ jobs:
       run: |
         set -e
         cd kernel
-        V="${{ matrix.variant }}"
         export PATH="$GITHUB_WORKSPACE/clang-10/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
         export TARGET_PRODUCT=msmnile
         rm -rf out && mkdir -p out
@@ -91,83 +87,119 @@ jobs:
           --disable MODULE_SIG_FORCE
         yes "" | make ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-android- \
           CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
-          oldconfig > ../oldconfig-$V.log 2>&1 || { echo "[FATAL] oldconfig 失败"; tail -40 ../oldconfig-$V.log; exit 1; }
+          oldconfig > ../oldconfig.log 2>&1 || { echo "[FATAL] oldconfig 失败"; tail -40 ../oldconfig.log; exit 1; }
         if ! grep -q '^CONFIG_KALLSYMS_BASE_RELATIVE=y' out/.config; then
           sed -i 's/^# CONFIG_KALLSYMS_BASE_RELATIVE is not set/CONFIG_KALLSYMS_BASE_RELATIVE=y/' out/.config
           grep -q '^CONFIG_KALLSYMS_BASE_RELATIVE=y' out/.config || echo 'CONFIG_KALLSYMS_BASE_RELATIVE=y' >> out/.config
         fi
-        grep -E '^CONFIG_(KALLSYMS|KALLSYMS_BASE_RELATIVE|NAMESPACES|PID_NS|IPC_NS|SYSVIPC|POSIX_MQUEUE|CGROUP_DEVICE|MODVERSIONS|MODULE_SIG_FORCE|LOCALVERSION)=' out/.config | sort | tee ../keys-$V.txt
+        grep -E '^CONFIG_(KALLSYMS|KALLSYMS_BASE_RELATIVE|NAMESPACES|PID_NS|IPC_NS|SYSVIPC|POSIX_MQUEUE|CGROUP_DEVICE|MODVERSIONS|MODULE_SIG_FORCE|LOCALVERSION)=' out/.config | sort | tee ../keys.txt
 
-    - name: Inject boot-stage panic probe
+    - name: Inject cmdline-gated boot-stage probes
       run: |
         set -e
         cd kernel
-        V="${{ matrix.variant }}"
-        if [ "$V" = "PROBEA" ]; then
-          perl -0777 -pi -e 's{^(\tconsole_init\(\);)$}{$1\n\tpanic("PROBEA: console_init reached");}m' init/main.c
-          grep -q 'PROBEA: console_init reached' init/main.c || { echo "[FATAL] PROBEA 注入失败"; exit 1; }
-        else
-          perl -0777 -pi -e 's{^(\tdo_basic_setup\(\);)$}{$1\n\tpanic("PROBEB: all initcalls done");}m' init/main.c
-          grep -q 'PROBEB: all initcalls done' init/main.c || { echo "[FATAL] PROBEB 注入失败"; exit 1; }
-        fi
-        echo "=== 注入点上下文 ==="
-        grep -n -B3 -A3 'panic("PROB' init/main.c
+        cat > /tmp/probe.c <<'PROBE_EOF'
+        /* ===== boot-stage probe (temporary, remove before shipping) ===== */
+        static unsigned int probe_stage;
+        static int __init probe_stage_setup(char *str)
+        {
+        	probe_stage = (unsigned int)simple_strtoul(str, NULL, 0);
+        	return 1;
+        }
+        __setup("probe_stage=", probe_stage_setup);
+        static void probe_hit(unsigned int stage)
+        {
+        	if (probe_stage && probe_stage == stage)
+        		panic("PROBE stage %u reached", stage);
+        }
+        /* ===== end boot-stage probe ===== */
+
+        PROBE_EOF
+        echo "=== /tmp/probe.c 内容 ==="
+        cat -A /tmp/probe.c | head -20
+        python3 - <<'PY_EOF'
+        import sys
+        p = 'init/main.c'
+        src = open(p).read()
+        snippet = open('/tmp/probe.c').read()
+        anchor = 'asmlinkage __visible void __init start_kernel(void)'
+        edits = [
+            (anchor, snippet + '\n' + anchor),
+            ('\tconsole_init();', '\tconsole_init();\n\tprobe_hit(1);'),
+            ('\tdo_basic_setup();', '\tdo_basic_setup();\n\tprobe_hit(2);'),
+            ('\tasync_synchronize_full();', '\tasync_synchronize_full();\n\tprobe_hit(3);'),
+        ]
+        for old, new in edits:
+            if src.count(old) < 1:
+                sys.exit('[FATAL] 注入锚点找不到: ' + old.strip())
+            src = src.replace(old, new, 1)
+        open(p, 'w').write(src)
+        print('[OK] 4 处注入完成')
+        PY_EOF
+        echo "=== 注入点确认 ==="
+        grep -n "probe_hit(\|probe_stage_setup\|__setup(\"probe_stage" init/main.c
 
     - name: Build Image
       run: |
         set +e
         cd kernel
-        V="${{ matrix.variant }}"
         export PATH="$GITHUB_WORKSPACE/clang-10/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
         export TARGET_PRODUCT=msmnile
         make ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-android- \
           CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
-          -j$(nproc) Image > build-$V.log 2>&1
-        echo "[$V make exit=$?]"
-        grep -iE "undefined reference|Error [0-9]|error:|No rule to make" build-$V.log | head -25
+          -j$(nproc) Image > build.log 2>&1
+        echo "[make exit=$?]"
+        grep -iE "error:|Error [0-9]|No rule to make|undefined reference" build.log | head -25
         if [ -f out/arch/arm64/boot/Image ]; then
           SZ=$(stat -c %s out/arch/arm64/boot/Image)
-          echo "### $V Image = $SZ (stock 38686736, delta $((SZ-38686736)))"
-          python3 -c "import struct; d=open('out/arch/arm64/boot/Image','rb').read(64); print('$V code0=0x%x text_offset=0x%x image_size=%d flags=0x%x'%(struct.unpack_from('<I',d,0)[0],*struct.unpack_from('<3Q',d,8)))"
-          grep -a -o "PROBE[AB]: [a-z_ ]*" out/arch/arm64/boot/Image | head -5
+          echo "### Image = $SZ (stock 38686736, delta $((SZ-38686736)))"
+          python3 -c "import struct; d=open('out/arch/arm64/boot/Image','rb').read(64); print('code0=0x%x text_offset=0x%x image_size=%d flags=0x%x'%(struct.unpack_from('<I',d,0)[0],*struct.unpack_from('<3Q',d,8)))"
+          grep -a -o "PROBE stage %u reached" out/arch/arm64/boot/Image | head -2
+          grep -a -o "probe_stage=" out/arch/arm64/boot/Image | head -2
         else
-          echo "### $V 没有产出 Image —— 构建失败，请查 build.log"
+          echo "### 没有产出 Image —— 构建失败"
           exit 1
         fi
 
-    - name: Publish to branch art-${{ matrix.variant }}
+    - name: Publish to branch art-PROBE
       if: always()
       run: |
         set +e
-        V="${{ matrix.variant }}"
         SZ=$(stat -c %s kernel/out/arch/arm64/boot/Image 2>/dev/null || echo NA)
-        DST=artifacts/$V
+        DST=artifacts/PROBE
         mkdir -p $DST
         cp kernel/out/arch/arm64/boot/Image $DST/Image 2>/dev/null
         cp kernel/out/System.map $DST/System.map 2>/dev/null
-        cp kernel/build-$V.log $DST/build.log 2>/dev/null
-        cp keys-$V.txt $DST/keys.txt 2>/dev/null
+        cp kernel/build.log $DST/build.log 2>/dev/null
+        cp keys.txt $DST/keys.txt 2>/dev/null
         {
-          echo "# $V"
+          echo "# PROBE (cmdline-gated panic ladder)"
           echo ""
           echo "- Image = $SZ (stock 38686736)"
           echo "- run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo ""
-          echo "## 注入的探针"
+          echo "## cmdline 用法"
+          echo '把 `probe_stage=N` 加进 boot.img 的 cmdline：0=不触发 / 1=console_init 后 / 2=initcall 全过后 / 3=即将执行 init 前'
+          echo ""
+          echo "## 注入点"
           echo '```'
-          grep -n -B2 -A2 'panic("PROB' kernel/init/main.c 2>/dev/null
+          grep -n "probe_hit(\|__setup(\"probe_stage" kernel/init/main.c 2>/dev/null
           echo '```'
-          echo "## 关键配置"; echo '```'; cat keys-$V.txt 2>/dev/null; echo '```'
-          echo "## 尾部日志"; echo '```'; tail -20 kernel/build-$V.log 2>/dev/null; echo '```'
+          echo "## 关键配置"
+          echo '```'; cat keys.txt 2>/dev/null; echo '```'
+          echo "## 错误摘要"
+          echo '```'; grep -iE "error:|Error [0-9]|No rule" kernel/build.log 2>/dev/null | head -20; echo '```'
+          echo "## 尾部日志"
+          echo '```'; tail -20 kernel/build.log 2>/dev/null; echo '```'
         } > $DST/RESULT.md
         cat $DST/RESULT.md
         git config user.email "kernel-bot@local"
         git config user.name "kernel-bot"
-        git checkout -B art-$V
+        git checkout -B art-PROBE
         git add -A -f $DST
-        git commit -m "art-$V: Image=$SZ" || echo "nothing to commit"
+        git commit -m "art-PROBE: Image=$SZ" || echo "nothing to commit"
         for i in 1 2 3; do
-          if git push -f origin art-$V; then echo "PUSH OK"; break; fi
+          if git push -f origin art-PROBE; then echo "PUSH OK"; break; fi
           sleep 5
         done
         exit 0
