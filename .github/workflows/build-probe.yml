@@ -65,8 +65,16 @@ jobs:
       run: |
         cd kernel
         bash ../scripts/build-fixes.sh
-        ln -sfn .. msm-4.14
-        echo "[OK] msm-4.14 -> .. symlink"
+        # OPPO 的 drivers/power/oppo/charger_ic/oplus_battery_msm8150Q.h 里有
+        #   #include "../../../../kernel/msm-4.14/drivers/power/supply/qcom/storm-watch.h"
+        # 从 kernel/drivers/power/oppo/charger_ic 向上四级到 kernel/，再拼 kernel/msm-4.14，
+        # 所以必须存在 kernel/kernel/msm-4.14 -> .. 这一层。
+        mkdir -p kernel
+        ln -sfn .. kernel/msm-4.14
+        ls -l msm-4.14 kernel/msm-4.14
+        test -f kernel/msm-4.14/drivers/power/supply/qcom/storm-watch.h \
+          || { echo "[FATAL] kernel/kernel/msm-4.14 链接无效"; exit 1; }
+        echo "[OK] kernel/kernel/msm-4.14 -> .. 有效"
 
     - name: Configure (faithful oldconfig + ns + KALLSYMS repair)
       run: |
@@ -123,9 +131,9 @@ jobs:
           python3 -c "import struct; d=open('out/arch/arm64/boot/Image','rb').read(64); print('$V code0=0x%x text_offset=0x%x image_size=%d flags=0x%x'%(struct.unpack_from('<I',d,0)[0],*struct.unpack_from('<3Q',d,8)))"
           grep -a -o "PROBE[AB]: [a-z_ ]*" out/arch/arm64/boot/Image | head -5
         else
-          echo "### $V 没有产出 Image"
+          echo "### $V 没有产出 Image —— 构建失败，请查 build.log"
+          exit 1
         fi
-        exit 0
 
     - name: Publish to branch art-${{ matrix.variant }}
       if: always()
