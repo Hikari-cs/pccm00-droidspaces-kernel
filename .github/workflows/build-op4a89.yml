@@ -74,24 +74,9 @@ jobs:
         grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' Makefile
 
         echo "=== module.c: 跳过符号 CRC 比对（保留 MODVERSIONS 标志）==="
-        python3 - <<'PY'
-import re
-p='module.c'
-if not __import__('os').path.exists(p):
-    p='kernel/module.c'
-s=open(p).read()
-if 'CRC_BYPASS_STOCK_MODULES' in s:
-    print("[=] 已打过补丁")
-else:
-    s2, n = re.subn(r'(static int check_version\([^)]*\)\s*\{)',
-                    r'\1\n\treturn 0; /* CRC_BYPASS_STOCK_MODULES */',
-                    s, count=1, flags=re.S)
-    print("[*] check_version 匹配次数:", n)
-    if n != 1:
-        raise SystemExit("[FATAL] check_version 未找到，补丁失败")
-    open(p,'w').write(s2)
-PY
-        grep -n -A 7 "static int check_version" module.c 2>/dev/null | head -12 || grep -n -A 7 "static int check_version" kernel/module.c | head -12
+        perl -0777 -pi -e 's{(static int check_version\([^)]*\)\s*\{)}{$1\n\treturn 0;}s' kernel/module.c
+        echo "--- 打过补丁后的 check_version ---"
+        grep -n -A 8 "static int check_version" kernel/module.c | head -14
 
     - name: Configure variant
       run: |
