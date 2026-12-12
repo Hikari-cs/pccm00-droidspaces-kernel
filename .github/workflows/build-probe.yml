@@ -112,6 +112,15 @@ jobs:
         	if (probe_stage && probe_stage == stage)
         		panic("PROBE stage %u reached", stage);
         }
+        /* halt = 死循环不 panic：屏幕静止 logo 就是"命中"，出现 ABL 错误页就是"未命中" */
+        static void probe_halt(unsigned int stage)
+        {
+        	if (probe_stage && probe_stage == stage) {
+        		pr_emerg("PROBE stage %u HALTED\n", stage);
+        		for (;;)
+        			;
+        	}
+        }
         /* ===== end boot-stage probe ===== */
 
         PROBE_EOF
@@ -128,6 +137,8 @@ jobs:
             ('\tconsole_init();', '\tconsole_init();\n\tprobe_hit(1);'),
             ('\tdo_basic_setup();', '\tdo_basic_setup();\n\tprobe_hit(2);'),
             ('\tasync_synchronize_full();', '\tasync_synchronize_full();\n\tprobe_hit(3);'),
+            ('\t\tpr_err("Failed to execute %s (error %d)\\n",\n\t\t       ramdisk_execute_command, ret);',
+             '\t\tpr_err("Failed to execute %s (error %d)\\n",\n\t\t       ramdisk_execute_command, ret);\n\t\tprobe_halt(4);'),
         ]
         for old, new in edits:
             if src.count(old) < 1:
