@@ -11,6 +11,9 @@ name: PCCM00 official-list minimal namespaces
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -157,6 +160,30 @@ jobs:
           strings out/arch/arm64/boot/Image | grep -m1 "Linux version"
         } > ../size-report.txt
         cat ../size-report.txt
+
+    - name: Publish artifacts into repo (anonymous-readable)
+      if: always()
+      run: |
+        mkdir -p artifacts
+        cp kernel/out/arch/arm64/boot/Image artifacts/Image 2>/dev/null || true
+        cp kernel/out/System.map artifacts/System.map 2>/dev/null || true
+        cp size-report.txt artifacts/ 2>/dev/null || true
+        cp kernel/build.log artifacts/build.log 2>/dev/null || true
+        SZ=$(stat -c %s artifacts/Image 2>/dev/null || echo NA)
+        {
+          echo "# build result"
+          echo ""
+          echo "- workflow: build-official.yml"
+          echo "- Image bytes: $SZ"
+          echo "- stock bytes: 38686736"
+          echo "- run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+        } > artifacts/RESULT.md
+        cat artifacts/RESULT.md
+        git config user.email "kernel-bot@local"
+        git config user.name "kernel-bot"
+        git add -f artifacts
+        git commit -m "result: Image ${SZ} bytes (official-ns build)" || echo "nothing to commit"
+        git push
 
     - name: Upload artifacts
       if: always()
