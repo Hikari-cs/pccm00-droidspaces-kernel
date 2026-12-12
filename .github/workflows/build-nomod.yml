@@ -1,0 +1,264 @@
+name: PCCM00 NOMOD - all modules built-in + VT console (boot log on screen)
+
+# 目标：把内核从"依赖厂商预编译 .ko"的状态彻底解耦，并让启动日志直接滚在屏幕上。
+#
+# 背景（实测结论）：
+#   - 自编译内核（CRC 旁路 + 任意 ramdisk，含原厂 magisk ramdisk）在用户态阶段失败；
+#   - 同一个干净 ramdisk 配原厂内核能正常开机 → 故障锁定在内核侧；
+#   - 出厂 config: CONFIG_MODULES=y / CONFIG_MODVERSIONS=y，13 个 =m 全是外围驱动
+#     (WIL6210 / DVB / 红外 / USB 摄像头 / 测试模块 …)，没有一个参与启动必需路径；
+#   - 一旦改了 namespace/cgroup 等 config，厂商 .ko 的 CRC/签名/结构体布局都可能错位。
+#
+# 本工作流做三件事：
+#   1) --disable MODULES，把 13 个 =m 全部 =y 内置 → 不再有任何模块校验、布局错位、签名问题
+#   2) 打开 VT + DRM fbdev + fbcon → 内核日志可以直接打在屏幕上
+#   3) patch 掉 OPPO 的 printk.disable_uart（它会让 printk 绕开整个 console 层，
+#      连 pstore console 都收不到）→ 失败时能看见真实 trace，不再是黑屏猜谜
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: Checkout this repo
+      uses: actions/checkout@v4
+
+    - name: Free disk and install dependencies
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc 2>/dev/null
+        sudo apt-get update
+        sudo apt-get install -y bc build-essential libncurses5-dev libssl-dev \
+          xz-utils git bison flex libelf-dev python3 zip unzip
+
+    - name: Download clang 10 + gcc-4.9 binutils
+      run: |
+        git clone --depth=1 -b 10 https://github.com/AOSP-10/prebuilts_clang_host_linux-x86_clang-r377782c clang-10
+        clang-10/bin/clang --version
+        git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 gcc-64
+        git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 gcc-32
+        gcc-64/bin/aarch64-linux-android-ld --version | head -1
+
+    - name: Clone OPPO official kernel source
+      run: |
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_oppo_sm8150.git kernel
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_modules_and_devicetree_oppo_sm8150.git modules-repo
+        mv modules-repo/vendor ../vendor
+        ls ../vendor/oplus/kernel/ >/dev/null || (echo "[FATAL] vendor 放置失败"; exit 1)
+
+    - name: Apply toolchain fixes
+      run: |
+        cd kernel
+        bash ../scripts/build-fixes.sh
+        # OPPO 的 oplus_battery_msm8150Q.h 里有
+        #   #include "../../../../kernel/msm-4.14/drivers/power/supply/qcom/storm-watch.h"
+        # 向上四级回到 kernel/ 再拼 kernel/msm-4.14 —— 必须存在这一层链接，否则 oplus_stm.o 编译失败。
+        mkdir -p kernel
+        ln -sfn .. kernel/msm-4.14
+        ls -l kernel/msm-4.14
+        test -f kernel/msm-4.14/drivers/power/supply/qcom/storm-watch.h \
+          || { echo "[FATAL] kernel/kernel/msm-4.14 链接无效"; exit 1; }
+        echo "[OK] kernel/kernel/msm-4.14 -> .. 有效"
+
+    - name: Patch printk.disable_uart (let printk reach consoles)
+      run: |
+        set -e
+        cd kernel
+        python3 - <<'PY_UART'
+        import re, sys, glob
+        cands = glob.glob('kernel/printk/printk.c')
+        if not cands:
+            sys.exit('[FATAL] 找不到 kernel/printk/printk.c')
+        p = cands[0]
+        s = open(p, encoding='utf-8', errors='surrogateescape').read()
+        n = s.count('printk.disable_uart')
+        print('[i] printk.disable_uart 在 %s 出现 %d 次' % (p, n))
+        for m in re.finditer(r'printk\.disable_uart', s):
+            print('---CTX---')
+            print(s[max(0, m.start() - 300):m.start() + 260])
+        # 让 __setup 不再注册 → 参数永远不被解析 → disable_uart 恒为 0
+        s2 = re.sub(r'__setup\(\s*"printk\.disable_uart"[^;]*\);', '', s, flags=re.S)
+        # 双保险：若默认值被写成 1，改成 0
+        s2 = re.sub(r'(static\s+int\s+disable_uart\s*=\s*)1\s*;', r'\g<1>0;', s2)
+        if s2 == s:
+            sys.exit('[FATAL] printk.disable_uart 未被修改（正则没命中）')
+        open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s2)
+        s3 = open(p, encoding='utf-8', errors='surrogateescape').read()
+        print('[OK] 修改后 __setup 残留:', s3.count('__setup("printk.disable_uart"'))
+        PY_UART
+        echo "[OK] printk.disable_uart 已摘除"
+
+    - name: Configure (MODULES=n + 13 built-in + VT console + ns)
+      run: |
+        set -e
+        cd kernel
+        export PATH="$GITHUB_WORKSPACE/clang-10/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        rm -rf out && mkdir -p out
+        tr -d '\r' < ../kernel-config-base > out/.config
+        ./scripts/config --file out/.config \
+          --disable MODULES \
+          --enable BRIDGE_NETFILTER --enable WIL6210 --enable MSM_RDBG \
+          --enable IR_MSM_GENI --enable USB_GSPCA --enable DVB_MPQ --enable DVB_MPQ_DEMUX \
+          --enable TSPP --enable LCD_CLASS_DEVICE --enable MMC_TEST --enable MSM_11AD \
+          --enable QCOM_LLCC_PERFMON --enable OPLUS_FEATURE_RT_INFO \
+          --enable PID_NS --enable IPC_NS --enable SYSVIPC --enable POSIX_MQUEUE \
+          --enable CGROUP_DEVICE --enable CGROUP_PIDS --enable USER_NS \
+          --enable VT --enable VT_CONSOLE --enable FRAMEBUFFER_CONSOLE \
+          --enable DRM_FBDEV_EMULATION --enable DRM_KMS_FB_HELPER
+        yes "" | make ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          oldconfig > ../oldconfig.log 2>&1 || { echo "[FATAL] oldconfig 失败"; tail -40 ../oldconfig.log; exit 1; }
+        if ! grep -q '^CONFIG_KALLSYMS_BASE_RELATIVE=y' out/.config; then
+          sed -i 's/^# CONFIG_KALLSYMS_BASE_RELATIVE is not set/CONFIG_KALLSYMS_BASE_RELATIVE=y/' out/.config
+          grep -q '^CONFIG_KALLSYMS_BASE_RELATIVE=y' out/.config || echo 'CONFIG_KALLSYMS_BASE_RELATIVE=y' >> out/.config
+        fi
+        echo "===== 13 个原 =m 驱动是否都已内置 ====="
+        BAD=0
+        for k in BRIDGE_NETFILTER WIL6210 MSM_RDBG IR_MSM_GENI USB_GSPCA DVB_MPQ \
+                 DVB_MPQ_DEMUX TSPP LCD_CLASS_DEVICE MMC_TEST MSM_11AD \
+                 QCOM_LLCC_PERFMON OPLUS_FEATURE_RT_INFO; do
+          if grep -q "^CONFIG_$k=y" out/.config; then echo "  [y] $k"; else echo "  [!!] $k 不是 y"; BAD=$((BAD+1)); fi
+        done
+        echo "===== 目标功能 ====="
+        for k in MODULES USER_NS PID_NS IPC_NS CGROUP_DEVICE CGROUP_PIDS SYSVIPC \
+                 NAMESPACES VT VT_CONSOLE FRAMEBUFFER_CONSOLE DRM_FBDEV_EMULATION \
+                 KALLSYMS_BASE_RELATIVE PSTORE_CONSOLE; do
+          printf "  %-26s %s\n" "$k" "$(grep -E "^CONFIG_$k=" out/.config || echo '未开')"
+        done
+        grep -q '^# CONFIG_MODULES is not set' out/.config || { echo "[FATAL] MODULES 没关掉"; exit 1; }
+        grep -q '^CONFIG_VT=y' out/.config || { echo "[FATAL] VT 没开"; exit 1; }
+        grep -q '^CONFIG_FRAMEBUFFER_CONSOLE=y' out/.config || { echo "[FATAL] fbcon 没开"; exit 1; }
+        echo "[i] 非 y 的外围驱动数 = $BAD"
+        grep -E '^CONFIG_(KALLSYMS|KALLSYMS_BASE_RELATIVE|NAMESPACES|USER_NS|PID_NS|IPC_NS|SYSVIPC|POSIX_MQUEUE|CGROUP_DEVICE|CGROUP_PIDS|VT|VT_CONSOLE|FRAMEBUFFER_CONSOLE|DRM_FBDEV_EMULATION|DRM_MSM|MODULES|MODVERSIONS|LOCALVERSION)=' out/.config | sort | tee ../keys.txt
+
+    - name: Inject cmdline-gated boot-stage probes
+      run: |
+        set -e
+        cd kernel
+        cat > /tmp/probe.c <<'PROBE_EOF'
+        /* ===== boot-stage probe (temporary) ===== */
+        static unsigned int probe_stage;
+        static int __init probe_stage_setup(char *str)
+        {
+        	probe_stage = (unsigned int)simple_strtoul(str, NULL, 0);
+        	return 1;
+        }
+        __setup("probe_stage=", probe_stage_setup);
+        static void probe_hit(unsigned int stage)
+        {
+        	if (probe_stage && probe_stage == stage)
+        		panic("PROBE stage %u reached", stage);
+        }
+        static void probe_halt(unsigned int stage)
+        {
+        	if (probe_stage && probe_stage == stage) {
+        		pr_emerg("PROBE stage %u HALTED\n", stage);
+        		for (;;)
+        			;
+        	}
+        }
+        /* ===== end boot-stage probe ===== */
+
+        PROBE_EOF
+        python3 - <<'PY_INJ'
+        import sys
+        p = 'init/main.c'
+        src = open(p, encoding='utf-8', errors='surrogateescape').read()
+        snippet = open('/tmp/probe.c').read()
+        anchor = 'asmlinkage __visible void __init start_kernel(void)'
+        edits = [
+            (anchor, snippet + '\n' + anchor),
+            ('\tconsole_init();', '\tconsole_init();\n\tprobe_hit(1);'),
+            ('\tdo_basic_setup();', '\tdo_basic_setup();\n\tprobe_hit(2);'),
+            ('\tasync_synchronize_full();', '\tasync_synchronize_full();\n\tprobe_hit(3);'),
+            ('\t\tpr_err("Failed to execute %s (error %d)\\n",\n\t\t       ramdisk_execute_command, ret);',
+             '\t\tpr_err("Failed to execute %s (error %d)\\n",\n\t\t       ramdisk_execute_command, ret);\n\t\tprobe_halt(4);'),
+        ]
+        for old, new in edits:
+            if src.count(old) < 1:
+                sys.exit('[FATAL] 注入锚点找不到: ' + old.strip())
+            src = src.replace(old, new, 1)
+        open(p, 'w', encoding='utf-8', errors='surrogateescape').write(src)
+        print('[OK] 4 处注入完成')
+        PY_INJ
+        grep -n "probe_hit(\|probe_stage_setup\|__setup(\"probe_stage" init/main.c
+
+    - name: Build Image
+      run: |
+        set +e
+        cd kernel
+        export PATH="$GITHUB_WORKSPACE/clang-10/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        make ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          -j$(nproc) Image > build.log 2>&1
+        echo "[make exit=$?]"
+        grep -iE "error:|Error [0-9]|No rule to make|undefined reference" build.log | head -25
+        if [ -f out/arch/arm64/boot/Image ]; then
+          SZ=$(stat -c %s out/arch/arm64/boot/Image)
+          echo "### Image = $SZ (stock 38686736, delta $((SZ-38686736)))"
+          python3 -c "import struct; d=open('out/arch/arm64/boot/Image','rb').read(64); print('code0=0x%x text_offset=0x%x image_size=%d flags=0x%x'%(struct.unpack_from('<I',d,0)[0],*struct.unpack_from('<3Q',d,8)))"
+          echo "--- 关键符号/字符串 ---"
+          for s in "PROBE stage %u reached" "PROBE stage %u HALTED" "probe_stage=" "fbcon" "printk.disable_uart"; do
+            printf "  %-28s %s\n" "$s" "$(grep -a -c "$s" out/arch/arm64/boot/Image 2>/dev/null | head -1)"
+          done
+          echo "--- fbdev/fbcon 是否真的编进内核（决定屏幕能否显示日志） ---"
+          if [ -f out/System.map ]; then
+            for sym in fbcon_init drm_fbdev_generic_setup msm_fbdev_init register_framebuffer; do
+              printf "  %-30s %s\n" "$sym" "$(grep -c " $sym$" out/System.map 2>/dev/null)"
+            done
+          else
+            echo "  (无 System.map)"
+          fi
+          echo "--- 必须消失的字符串（MODULES=n 后不该有模块加载器） ---"
+          grep -a -o "disagrees about version of symbol" out/arch/arm64/boot/Image | head -2 || echo "  (无)"
+        else
+          echo "### 没有产出 Image —— 构建失败"
+          exit 1
+        fi
+
+    - name: Publish to branch art-NOMOD
+      if: always()
+      run: |
+        set +e
+        SZ=$(stat -c %s kernel/out/arch/arm64/boot/Image 2>/dev/null || echo NA)
+        DST=artifacts/NOMOD
+        mkdir -p $DST
+        cp kernel/out/arch/arm64/boot/Image $DST/Image 2>/dev/null
+        cp kernel/out/System.map $DST/System.map 2>/dev/null
+        cp kernel/build.log $DST/build.log 2>/dev/null
+        cp keys.txt $DST/keys.txt 2>/dev/null
+        {
+          echo "# NOMOD (all modules built-in + VT console)"
+          echo ""
+          echo "- Image = $SZ (stock 38686736)"
+          echo "- run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo ""
+          echo "## 关键配置"
+          echo '```'; cat keys.txt 2>/dev/null; echo '```'
+          echo "## 13 个原 =m 驱动"
+          echo '```'; grep -E "^CONFIG_(BRIDGE_NETFILTER|WIL6210|MSM_RDBG|IR_MSM_GENI|USB_GSPCA|DVB_MPQ|DVB_MPQ_DEMUX|TSPP|LCD_CLASS_DEVICE|MMC_TEST|MSM_11AD|QCOM_LLCC_PERFMON|OPLUS_FEATURE_RT_INFO)=" kernel/out/.config 2>/dev/null; echo '```'
+          echo "## 错误摘要"
+          echo '```'; grep -iE "error:|Error [0-9]|No rule" kernel/build.log 2>/dev/null | head -20; echo '```'
+          echo "## 尾部日志"
+          echo '```'; tail -20 kernel/build.log 2>/dev/null; echo '```'
+        } > $DST/RESULT.md
+        cat $DST/RESULT.md
+        git config user.email "kernel-bot@local"
+        git config user.name "kernel-bot"
+        git checkout -B art-NOMOD
+        git add -A -f $DST
+        git commit -m "art-NOMOD: Image=$SZ" || echo "nothing to commit"
+        for i in 1 2 3; do
+          if git push -f origin art-NOMOD; then echo "PUSH OK"; break; fi
+          sleep 5
+        done
+        exit 0
