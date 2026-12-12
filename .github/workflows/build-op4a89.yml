@@ -1,0 +1,188 @@
+name: PCCM00 OP4A89 - real device defconfig + namespaces
+
+# 本轮的三个根因修正：
+#
+# 1) defconfig 用错了。
+#    OP4A89 是 Reno 10x Zoom 的机型代号。ArrowOS/Art-Chen 的 OP4A89 设备树都写着
+#      TARGET_KERNEL_CONFIG := vendor/op4a89_defconfig
+#    而我们之前用的 19081_debug_defconfig 属于别的机型（面板/PMIC/UFS/加密参数不同），
+#    这才是"能编出来但起不来"的直接原因。
+#
+# 2) 基座换成真正出货过的 ROM 内核树：ArrowOS arrow-12.0（4.14.190）。
+#    它在本机型上被实际发版验证过能开机，vendor 用的就是原厂分区。
+#
+# 3) 厂商模块兼容。
+#    自编内核的 release 串必须等于 "4.14.180-perf+"，否则 vermagic 不一致；
+#    且 MODVERSIONS=y 时每个符号还要过 CRC 比对（不同 config/编译器必然不符）。
+#    做法：SUBLEVEL 190→180、LOCALVERSION="-perf+"、保持 MODVERSIONS=y，
+#    并在 check_version() 开头插 return 0 —— 保留 vermagic 的 modversions 标志，
+#    只跳过 CRC 比对，让原厂签名的 25 个模块能加载。
+#
+# 变体：R0（配置零改动，验证基座能否开机） / R1（+ namespace 增量，目标产物）
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [R0, R1]
+
+    steps:
+    - name: Checkout this repo
+      uses: actions/checkout@v4
+
+    - name: Free disk and install dependencies
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc 2>/dev/null
+        sudo apt-get update
+        sudo apt-get install -y bc build-essential libncurses5-dev libssl-dev \
+          xz-utils git bison flex libelf-dev python3 zip unzip
+
+    - name: Download clang 10.0.7 + gcc-4.9 binutils
+      run: |
+        git clone --depth=1 -b 10 https://github.com/AOSP-10/prebuilts_clang_host_linux-x86_clang-r377782c clang-10
+        clang-10/bin/clang --version | head -2
+        git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 gcc-64
+        git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 gcc-32
+
+    - name: Clone OP4A89 ROM kernel (ArrowOS 12)
+      run: |
+        set -e
+        git clone --depth=1 -b arrow-12.0 https://github.com/ArrowOS-Devices/android_kernel_oppo_sm8150.git kernel
+        cd kernel
+        echo "[OK] $(git log --oneline -1)"
+        grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' Makefile
+        echo "--- op4a89_defconfig 是否存在 ---"
+        ls -l arch/arm64/configs/vendor/op4a89_defconfig
+
+    - name: Apply build fixes + version pin + CRC bypass
+      run: |
+        set -e
+        cd kernel
+        bash ../scripts/build-fixes.sh
+        if [ ! -e msm-4.14 ]; then ln -sfn .. msm-4.14; echo "[+] msm-4.14 symlink"; fi
+
+        echo "=== 版本钉到 4.14.180（对齐原厂 vermagic）==="
+        sed -i 's/^SUBLEVEL = 190/SUBLEVEL = 180/' Makefile
+        grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' Makefile
+
+        echo "=== module.c: 跳过符号 CRC 比对（保留 MODVERSIONS 标志）==="
+        python3 - <<'PY'
+import re
+p='module.c'
+if not __import__('os').path.exists(p):
+    p='kernel/module.c'
+s=open(p).read()
+if 'CRC_BYPASS_STOCK_MODULES' in s:
+    print("[=] 已打过补丁")
+else:
+    s2, n = re.subn(r'(static int check_version\([^)]*\)\s*\{)',
+                    r'\1\n\treturn 0; /* CRC_BYPASS_STOCK_MODULES */',
+                    s, count=1, flags=re.S)
+    print("[*] check_version 匹配次数:", n)
+    if n != 1:
+        raise SystemExit("[FATAL] check_version 未找到，补丁失败")
+    open(p,'w').write(s2)
+PY
+        grep -n -A 7 "static int check_version" module.c 2>/dev/null | head -12 || grep -n -A 7 "static int check_version" kernel/module.c | head -12
+
+    - name: Configure variant
+      run: |
+        set -e
+        cd kernel
+        V="${{ matrix.variant }}"
+        export PATH="$GITHUB_WORKSPACE/clang-10/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        rm -rf out && mkdir -p out
+        make ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          vendor/op4a89_defconfig > ../defconfig-$V.log 2>&1 || { echo "[FATAL] defconfig 失败"; tail -40 ../defconfig-$V.log; exit 1; }
+
+        ./scripts/config --file out/.config --set-str LOCALVERSION "-perf+"
+        ./scripts/config --file out/.config --disable MODULE_SIG_FORCE
+        if [ "$V" = "R1" ]; then
+          ./scripts/config --file out/.config \
+            --enable NAMESPACES --enable PID_NS --enable IPC_NS --enable UTS_NS \
+            --enable NET_NS --enable SYSVIPC --enable POSIX_MQUEUE \
+            --enable CGROUP_DEVICE
+        fi
+        yes "" | make ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          oldconfig > ../oldconfig-$V.log 2>&1 || true
+
+        echo "[OK] .config 行数 $(wc -l < out/.config)"
+        cp out/.config ../base-$V.config
+        echo "--- 断言 ---"
+        for k in "LOCALVERSION=\"-perf+\"" "MODVERSIONS=y" "NAMESPACES=y"; do
+          grep -q "^CONFIG_$k$" out/.config && echo "[OK] $k" || echo "[FAIL] $k 缺失"
+        done
+        grep -E '^CONFIG_MODULE_SIG_FORCE=' out/.config || echo "[OK] MODULE_SIG_FORCE 未启用"
+        for k in PID_NS IPC_NS UTS_NS NET_NS SYSVIPC POSIX_MQUEUE CGROUP_DEVICE; do
+          grep -E "^CONFIG_$k=" out/.config || echo "[不带] $k"
+        done
+        grep -E '^CONFIG_(KALLSYMS|LOCALVERSION|MODVERSIONS|MODULE_SIG_FORCE|NAMESPACES|PID_NS|IPC_NS|UTS_NS|NET_NS|SYSVIPC|POSIX_MQUEUE|CGROUP_DEVICE|CGROUP_PIDS|USER_NS)=' out/.config | sort | tee ../keys-$V.txt
+
+    - name: Build Image
+      run: |
+        set +e
+        cd kernel
+        V="${{ matrix.variant }}"
+        export PATH="$GITHUB_WORKSPACE/clang-10/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        make ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          -j$(nproc) Image > build-$V.log 2>&1
+        echo "[$V make exit=$?]"
+        grep -iE "undefined reference|Error [0-9]|error:|No rule to make" build-$V.log | head -25
+        tail -12 build-$V.log
+        if [ -f out/arch/arm64/boot/Image ]; then
+          SZ=$(stat -c %s out/arch/arm64/boot/Image)
+          echo "### $V Image = $SZ (stock 38686736, delta $((SZ-38686736)))"
+          python3 -c "import struct; d=open('out/arch/arm64/boot/Image','rb').read(64); to,isz,fl=struct.unpack_from('<3Q',d,8); print('$V code0=0x%x image_size=%d text_offset=0x%x flags=0x%x'%(struct.unpack_from('<I',d,0)[0],isz,to,fl))"
+          echo "--- 版本串 ---"
+          strings out/arch/arm64/boot/Image | grep -m1 -E "^4\.14\.[0-9]+" || echo "(未找到版本串)"
+        else
+          echo "### $V 没有产出 Image"
+        fi
+        exit 0
+
+    - name: Publish to branch art-${{ matrix.variant }}
+      if: always()
+      run: |
+        set +e
+        V="${{ matrix.variant }}"
+        SZ=$(stat -c %s kernel/out/arch/arm64/boot/Image 2>/dev/null || echo NA)
+        DST=artifacts/$V
+        mkdir -p $DST
+        cp kernel/out/arch/arm64/boot/Image $DST/Image 2>/dev/null
+        cp kernel/out/System.map $DST/System.map 2>/dev/null
+        cp kernel/build-$V.log $DST/build.log 2>/dev/null
+        cp keys-$V.txt $DST/keys.txt 2>/dev/null
+        {
+          echo "# $V"
+          echo ""
+          echo "- Image = $SZ (stock 38686736)"
+          echo "- run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo ""
+          echo "## 关键配置"; echo '```'; cat keys-$V.txt 2>/dev/null; echo '```'
+          echo "## 版本串"; echo '```'; strings kernel/out/arch/arm64/boot/Image 2>/dev/null | grep -m1 -E "^4\.14\.[0-9]+"; echo '```'
+          echo "## 尾部日志"; echo '```'; tail -20 kernel/build-$V.log 2>/dev/null; echo '```'
+        } > $DST/RESULT.md
+        cat $DST/RESULT.md
+        git config user.email "kernel-bot@local"
+        git config user.name "kernel-bot"
+        git checkout -B art-$V
+        git add -A -f $DST
+        git commit -m "art-$V: Image=$SZ" || echo "nothing to commit"
+        for i in 1 2 3; do
+          if git push -f origin art-$V; then echo "PUSH OK"; break; fi
+          sleep 5
+        done
+        exit 0
