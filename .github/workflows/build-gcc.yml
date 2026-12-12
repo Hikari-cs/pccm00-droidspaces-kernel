@@ -1,0 +1,136 @@
+name: PCCM00 GCC - stock config, namespaces, gcc-4.9 toolchain
+
+# 已排除的事实（本轮之前所有实验）：
+#   · 打包链：magiskboot 往返与原厂 boot.img 逐字节 0 差异
+#   · bootloader 接受被修改的镜像：只改头部 res2 四字节的镜像 18 秒正常开机
+#   · 配置权威性：手机 /proc/config.gz 与仓库 kernel-config-base 逐字节一致
+#   · kallsyms 表格式 / 体积 / 入口 code0 / 模块签名 / PIC / GOT
+# 剩下唯一从未测试的变量：编译器。
+# 之前所有构建都用 clang；这里改用这棵 4.14 树原生的 GCC 4.9 工具链。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [GCC1]
+
+    steps:
+    - name: Checkout this repo
+      uses: actions/checkout@v4
+
+    - name: Free disk and install dependencies
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc 2>/dev/null
+        sudo apt-get update
+        sudo apt-get install -y bc build-essential libncurses5-dev libssl-dev \
+          xz-utils git bison flex libelf-dev python3 zip unzip
+
+    - name: Download gcc 4.9 toolchain
+      run: |
+        git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 gcc-64
+        git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 gcc-32
+        gcc-64/bin/aarch64-linux-android-gcc --version | head -2
+        gcc-64/bin/aarch64-linux-android-ld --version | head -1
+
+    - name: Clone OPPO official kernel source
+      run: |
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_oppo_sm8150.git kernel
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_modules_and_devicetree_oppo_sm8150.git modules-repo
+        mv modules-repo/vendor ../vendor
+        ls ../vendor/oplus/kernel/ >/dev/null || (echo "[FATAL] vendor 放置失败"; exit 1)
+
+    - name: Apply toolchain fixes
+      run: |
+        cd kernel
+        bash ../scripts/build-fixes.sh
+        ln -sfn .. msm-4.14
+        echo "[OK] msm-4.14 -> .. symlink"
+
+    - name: Configure variant
+      run: |
+        set -e
+        cd kernel
+        V="${{ matrix.variant }}"
+        export PATH="$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        rm -rf out && mkdir -p out
+        tr -d '\r' < ../kernel-config-base > out/.config
+        cp out/.config ../base-$V.config
+        ./scripts/config --file out/.config \
+          --enable PID_NS --enable IPC_NS --enable SYSVIPC \
+          --enable POSIX_MQUEUE --enable CGROUP_DEVICE \
+          --disable MODULE_SIG_FORCE
+        yes "" | make ARCH=arm64 O=out CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- oldconfig > ../oldconfig-$V.log 2>&1 || true
+        echo "[OK] .config 行数 $(wc -l < out/.config)"
+        for k in PID_NS IPC_NS SYSVIPC POSIX_MQUEUE CGROUP_DEVICE NAMESPACES UTS_NS; do
+          grep -E "^CONFIG_$k=" out/.config || echo "[不带] $k"
+        done
+        grep -E '^CONFIG_(LOCALVERSION|MODVERSIONS|MODULE_SIG_FORCE|KALLSYMS|KALLSYMS_BASE_RELATIVE|CC_IS_CLANG|GCC_VERSION)=' out/.config | sort | tee ../keys-$V.txt
+
+    - name: Build Image with GCC
+      run: |
+        set +e
+        cd kernel
+        V="${{ matrix.variant }}"
+        export PATH="$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        make ARCH=arm64 O=out CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- \
+          -j$(nproc) Image > build-$V.log 2>&1
+        echo "[$V make exit=$?]"
+        grep -iE "undefined reference|Error [0-9]|error:|No rule to make" build-$V.log | head -25
+        tail -10 build-$V.log
+        if [ -f out/arch/arm64/boot/Image ]; then
+          SZ=$(stat -c %s out/arch/arm64/boot/Image)
+          echo "### $V Image = $SZ (stock 38686736, delta $((SZ-38686736)))"
+          python3 -c "import struct; d=open('out/arch/arm64/boot/Image','rb').read(64); to,isz,fl=struct.unpack_from('<3Q',d,8); print('$V code0=0x%x image_size=%d text_offset=0x%x flags=0x%x'%(struct.unpack_from('<I',d,0)[0],isz,to,fl))"
+          echo "--- 编译器串 ---"
+          strings out/arch/arm64/boot/Image 2>/dev/null | grep -m2 -E "gcc version|Linux version"
+        else
+          echo "### $V 没有产出 Image"
+        fi
+        exit 0
+
+    - name: Publish to branch art-${{ matrix.variant }}
+      if: always()
+      run: |
+        set +e
+        V="${{ matrix.variant }}"
+        SZ=$(stat -c %s kernel/out/arch/arm64/boot/Image 2>/dev/null || echo NA)
+        DST=artifacts/$V
+        mkdir -p $DST
+        cp kernel/out/arch/arm64/boot/Image $DST/Image 2>/dev/null
+        cp kernel/out/System.map $DST/System.map 2>/dev/null
+        cp kernel/build-$V.log $DST/build.log 2>/dev/null
+        cp keys-$V.txt $DST/keys.txt 2>/dev/null
+        {
+          echo "# $V"
+          echo ""
+          echo "- Image = $SZ (stock 38686736)"
+          echo "- run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo ""
+          echo "## 关键配置"; echo '```'; cat keys-$V.txt 2>/dev/null; echo '```'
+          echo "## 尾部日志"; echo '```'; tail -20 kernel/build-$V.log 2>/dev/null; echo '```'
+        } > $DST/RESULT.md
+        cat $DST/RESULT.md
+        git config user.email "kernel-bot@local"
+        git config user.name "kernel-bot"
+        git checkout -B art-$V
+        git add -A -f $DST
+        git commit -m "art-$V: Image=$SZ" || echo "nothing to commit"
+        for i in 1 2 3; do
+          if git push -f origin art-$V; then echo "PUSH OK"; break; fi
+          sleep 5
+        done
+        exit 0
