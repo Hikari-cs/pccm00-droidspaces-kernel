@@ -1,0 +1,210 @@
+name: PCCM00 two-variant v2 (self-diagnosing)
+
+# 与 build-two 的区别：本版任何一步失败都不会吞掉日志。
+#   * A/B 两个 make 都用 set +e 包住，失败也继续往下走
+#   * 发布步骤用 git add -A，缺文件不再让 git add 中止
+#   * 如果 build log 很长，只取尾部 400 行（错误一定在尾部）
+# 上一版 run 48911645904 失败的根因：sections-B.txt 不存在 ->
+#   `git add -f artifacts/two sections-A.txt sections-B.txt` 报 pathspec 错 -> 步骤中止 -> 什么都没传回来。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: Checkout this repo
+      uses: actions/checkout@v4
+
+    - name: Free disk and install dependencies
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc 2>/dev/null
+        sudo apt-get update
+        sudo apt-get install -y bc build-essential libncurses5-dev libssl-dev \
+          xz-utils git bison flex libelf-dev python3 zip unzip
+
+    - name: Download NDK r21e clang
+      run: |
+        wget -q https://dl.google.com/android/repository/android-ndk-r21e-linux-x86_64.zip
+        unzip -q android-ndk-r21e-linux-x86_64.zip 'android-ndk-r21e/toolchains/llvm/*'
+        "$GITHUB_WORKSPACE/android-ndk-r21e/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
+
+    - name: Download binutils 2.27 (gcc-4.9 prebuilt)
+      run: |
+        git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 gcc-64
+        git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 gcc-32
+        gcc-64/bin/aarch64-linux-android-ld --version | head -1
+
+    - name: Clone OPPO official kernel source
+      run: |
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_oppo_sm8150.git kernel
+        git clone --depth=1 -b oppo/sm8150_s_12.1_oppo_reno10 \
+          https://github.com/oppo-source/android_kernel_modules_and_devicetree_oppo_sm8150.git modules-repo
+        mv modules-repo/vendor ../vendor
+        ls ../vendor/oplus/kernel/ >/dev/null || (echo "[FATAL] vendor 放置失败"; exit 1)
+
+    - name: Apply toolchain fixes
+      run: |
+        cd kernel
+        bash ../scripts/build-fixes.sh
+        ln -sfn .. kernel/msm-4.14
+        echo "[OK] kernel/msm-4.14 -> .. symlink"
+
+    - name: Variant A - factory config, NO olddefconfig
+      run: |
+        set +e
+        cd kernel
+        export PATH="$GITHUB_WORKSPACE/android-ndk-r21e/toolchains/llvm/prebuilt/linux-x86_64/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        rm -rf outA && mkdir -p outA
+        tr -d '\r' < ../kernel-config-base > outA/.config
+        cp outA/.config ../base-A.config
+        echo "base lines: $(wc -l < outA/.config)"
+        make ARCH=arm64 O=outA CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          syncconfig > sync-A.log 2>&1
+        echo "[syncconfig exit=$?]"
+        echo "=== syncconfig 是否改写了 .config ==="
+        diff -u ../base-A.config outA/.config > ../diff-A-config.txt
+        echo "diff lines: $(wc -l < ../diff-A-config.txt)"
+        head -60 ../diff-A-config.txt
+        make ARCH=arm64 O=outA CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          -j$(nproc) Image > build-A.log 2>&1
+        AEXIT=$?
+        echo "[A make Image exit=$AEXIT]"
+        tail -120 build-A.log
+        echo "=== A 生效关键项 ==="
+        grep -E '^CONFIG_(KALLSYMS_BASE_RELATIVE|NAMESPACES|PID_NS|IPC_NS|UTS_NS|USER_NS|NET_NS|SYSVIPC|POSIX_MQUEUE|CGROUP_DEVICE|CGROUP_PIDS|MODULE_SIG_FORCE|DEVTMPFS|DEVTMPFS_MOUNT|SECCOMP|SECCOMP_FILTER)=' outA/.config | sort
+        if [ -f outA/arch/arm64/boot/Image ]; then
+          SZ=$(stat -c %s outA/arch/arm64/boot/Image)
+          echo "A Image = $SZ (stock 38686736, delta $((SZ-38686736)))"
+          python3 -c "import struct; d=open('outA/arch/arm64/boot/Image','rb').read(64); to,isz,fl=struct.unpack_from('<3Q',d,8); print('A text_offset=0x%x image_size=%d flags=0x%x'%(to,isz,fl))"
+          size -A outA/vmlinux | head -40 > ../sections-A.txt
+          strings outA/arch/arm64/boot/Image | grep -m1 'Linux version'
+        else
+          echo "[A] 没有产出 Image"
+        fi
+        echo "$AEXIT" > ../exit-A.txt
+        exit 0
+
+    - name: Variant B - factory config + minimal namespaces
+      run: |
+        set +e
+        cd kernel
+        export PATH="$GITHUB_WORKSPACE/android-ndk-r21e/toolchains/llvm/prebuilt/linux-x86_64/bin:$GITHUB_WORKSPACE/gcc-64/bin:$GITHUB_WORKSPACE/gcc-32/bin:$PATH"
+        export TARGET_PRODUCT=msmnile
+        rm -rf outB && mkdir -p outB
+        tr -d '\r' < ../kernel-config-base > outB/.config
+        ./scripts/config --file outB/.config \
+          --enable NAMESPACES --enable PID_NS --enable IPC_NS --enable UTS_NS \
+          --enable SYSVIPC --enable POSIX_MQUEUE --enable CGROUP_DEVICE \
+          --enable SECCOMP --enable SECCOMP_FILTER \
+          --disable MODULE_SIG_FORCE
+        make ARCH=arm64 O=outB CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          olddefconfig > sync-B.log 2>&1
+        echo "[B olddefconfig exit=$?]"
+        tail -20 sync-B.log
+        echo "=== B 关键项 ==="
+        grep -E '^CONFIG_(KALLSYMS_BASE_RELATIVE|NAMESPACES|PID_NS|IPC_NS|UTS_NS|USER_NS|NET_NS|SYSVIPC|POSIX_MQUEUE|CGROUP_DEVICE|CGROUP_PIDS|MODULE_SIG_FORCE|DEVTMPFS|DEVTMPFS_MOUNT|SECCOMP|SECCOMP_FILTER)=' outB/.config | sort
+        for k in NAMESPACES PID_NS IPC_NS UTS_NS SYSVIPC POSIX_MQUEUE CGROUP_DEVICE SECCOMP_FILTER; do
+          grep -q "^CONFIG_$k=y" outB/.config || echo "[WARN] CONFIG_$k 未启用"
+        done
+        grep -q '^CONFIG_DEVTMPFS_MOUNT=y' outB/.config && echo "[WARN] DEVTMPFS_MOUNT=y（必须 n）"
+        make ARCH=arm64 O=outB CC=clang CROSS_COMPILE=aarch64-linux-android- \
+          CROSS_COMPILE_ARM32=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu- \
+          -j$(nproc) Image > build-B.log 2>&1
+        BEXIT=$?
+        echo "[B make Image exit=$BEXIT]"
+        tail -120 build-B.log
+        if [ -f outB/arch/arm64/boot/Image ]; then
+          SZ=$(stat -c %s outB/arch/arm64/boot/Image)
+          echo "B Image = $SZ (stock 38686736, delta $((SZ-38686736)))"
+          python3 -c "import struct; d=open('outB/arch/arm64/boot/Image','rb').read(64); to,isz,fl=struct.unpack_from('<3Q',d,8); print('B text_offset=0x%x image_size=%d flags=0x%x'%(to,isz,fl))"
+          size -A outB/vmlinux | head -40 > ../sections-B.txt
+          strings outB/arch/arm64/boot/Image | grep -m1 'Linux version'
+        else
+          echo "[B] 没有产出 Image"
+        fi
+        echo "$BEXIT" > ../exit-B.txt
+        exit 0
+
+    - name: Publish everything (always)
+      if: always()
+      run: |
+        set +e
+        mkdir -p artifacts/two
+        cp kernel/outA/arch/arm64/boot/Image artifacts/two/A-Image
+        cp kernel/outA/System.map artifacts/two/A-System.map
+        cp kernel/build-A.log artifacts/two/A-build.log
+        cp kernel/build-B.log artifacts/two/B-build.log
+        cp kernel/outB/arch/arm64/boot/Image artifacts/two/B-Image
+        cp kernel/outB/System.map artifacts/two/B-System.map
+        cp diff-A-config.txt artifacts/two/diff-A-config.txt
+        cp sections-A.txt artifacts/two/sections-A.txt
+        cp sections-B.txt artifacts/two/sections-B.txt
+        cp kernel/sync-A.log artifacts/two/sync-A.log
+        cp kernel/sync-B.log artifacts/two/sync-B.log
+        # 完整日志太大，只留尾部
+        for f in A B; do
+          if [ -f kernel/build-$f.log ]; then tail -600 kernel/build-$f.log > artifacts/two/$f-build-tail.txt; fi
+        done
+        A=$(stat -c %s artifacts/two/A-Image 2>/dev/null || echo NA)
+        B=$(stat -c %s artifacts/two/B-Image 2>/dev/null || echo NA)
+        AE=$(cat exit-A.txt 2>/dev/null || echo NA)
+        BE=$(cat exit-B.txt 2>/dev/null || echo NA)
+        {
+          echo "# two-variant v2"
+          echo ""
+          echo "- A exit=$AE Image=$A (stock 38686736)"
+          echo "- B exit=$BE Image=$B (stock 38686736)"
+          echo "- run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo ""
+          echo "## A config diff (syncconfig vs base)"
+          echo '```'
+          head -40 diff-A-config.txt 2>/dev/null
+          echo '```'
+          echo "## A build tail"
+          echo '```'
+          tail -25 kernel/build-A.log 2>/dev/null
+          echo '```'
+          echo "## B build tail"
+          echo '```'
+          tail -25 kernel/build-B.log 2>/dev/null
+          echo '```'
+        } > artifacts/two/RESULT.md
+        cat artifacts/two/RESULT.md
+        git config user.email "kernel-bot@local"
+        git config user.name "kernel-bot"
+        git add -A -f artifacts
+        git add -f exit-A.txt exit-B.txt 2>/dev/null
+        git add -A -f sections-A.txt sections-B.txt diff-A-config.txt 2>/dev/null
+        git commit -m "result: A=$A(exit $AE) B=$B(exit $BE)" && echo "committed"
+        BR=main
+        for i in 1 2 3 4 5; do
+          if git push origin HEAD:$BR; then echo "PUSH OK (attempt $i)"; break; fi
+          echo "push rejected, retry ($i)"
+          git fetch origin $BR
+          git rebase --autostash origin/$BR || git rebase --abort
+          sleep 5
+        done
+        exit 0
+
+    - name: Upload artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: two-variant-v2
+        path: |
+          kernel/outA/arch/arm64/boot/Image
+          kernel/outB/arch/arm64/boot/Image
+          kernel/build-A.log
+          kernel/build-B.log
+        if-no-files-found: warn
