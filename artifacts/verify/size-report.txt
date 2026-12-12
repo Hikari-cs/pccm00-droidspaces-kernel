@@ -1,0 +1,4 @@
+built=44972048
+stock=38686736
+match=NO
+Linux version 4.14.180-perf+ (runner@runnervm6a5jo) (Android (7019983 based on r365631c3) clang version 9.0.9 (https://android.googlesource.com/toolchain/llvm-project a2a1e703c0edb03ba29944e529ccbf457742737b) (based on LLVM 9.0.9svn), GNU ld (GNU Binutils) 2.27.0.20170315) #1 SMP PREEMPT Sat Dec 12 00:54:50 UTC 2026
